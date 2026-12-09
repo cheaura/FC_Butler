@@ -1695,6 +1695,9 @@ class _SearchTabState extends State<SearchTab>
     final isLose = result.contains('패');
     // 승무패 색 통일 (상태탭 A안 규칙과 동일)
     final color = isWin ? _winColor : (isLose ? _loseColor : _drawColor);
+    // 경기 당시 조회 대상 감독의 등급 로고 (등급 미수집 경기는 null → 로고 없음)
+    final tierIcon = tierIconUrlForDivision(match['division'],
+        managerMode: _mode != '1vs1');
     return InkWell(
       onTap: match['match_id'] == null
           ? null
@@ -1743,6 +1746,18 @@ class _SearchTabState extends State<SearchTab>
                 ],
               ),
             ),
+            // 경기 당시 등급 로고를 스코어 왼쪽에 (2026-12-09 사용자 지정 위치 — 처음엔 슈퍼 챔피언스만, 같은 날 전 등급으로 확대).
+            // 스코어는 오른쪽 끝에 붙어 있어 로고 유무와 무관하게 같은 자리이고, 줄어드는 쪽은 상대명 칸(말줄임)뿐이다.
+            if (tierIcon != null)
+              Padding(
+                padding: const EdgeInsets.only(left: 6, right: 6),
+                child: Image.network(
+                  tierIcon,
+                  width: 24,
+                  height: 24,
+                  errorBuilder: (c, e, s) => const SizedBox.shrink(),
+                ),
+              ),
             Column(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [

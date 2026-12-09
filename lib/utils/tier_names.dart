@@ -26,6 +26,29 @@ String? tierNameFromIconUrl(dynamic iconUrl) {
   return kTierOrder[idx];
 }
 
+/// 넥슨 오픈API 등급 코드(division) — [kTierOrder]와 같은 순서(= 로고 번호 ico_rank0~20).
+/// 전적 응답의 `division` 필드가 이 값이다 (800 = 슈퍼 챔피언스 … 3100 = 유망주3).
+const List<int> kTierDivisionCodes = [
+  800, 900, 1000,
+  1100, 1200, 1300,
+  1700, 1800, 1900,
+  2000, 2100, 2200,
+  2300, 2400, 2500,
+  2600, 2700, 2800,
+  2900, 3000, 3100,
+];
+
+/// 경기 당시 등급 코드 → 등급 로고 주소 (전적 목록의 경기별 로고용, 2026-12-09).
+/// 감독모드용(ico_rankN_m)은 'MANAGER' 띠가 있고 1vs1용(ico_rankN)은 띠가 없다 — 21종 모두 두 벌 있음(실측).
+/// 등급을 수집하지 못한 옛 경기(null)나 표에 없는 코드는 null을 돌려주므로 로고를 그리지 않는다.
+String? tierIconUrlForDivision(dynamic division, {required bool managerMode}) {
+  if (division is! num) return null;
+  final idx = kTierDivisionCodes.indexOf(division.toInt());
+  if (idx < 0) return null;
+  return 'https://ssl.nexon.com/s2/game/fo4/obt/rank/large/update_2026/'
+      'ico_rank$idx${managerMode ? '_m' : ''}.png';
+}
+
 /// 표시용 등급명: 아이콘에서 계산한 값을 우선, 없으면 서버/저장 텍스트.
 String tierLabel(dynamic tierText, dynamic iconUrl) =>
     tierNameFromIconUrl(iconUrl) ?? (tierText?.toString() ?? '');

@@ -15,6 +15,7 @@ import 'notifications_screen.dart';
 import 'market_tab.dart';
 import 'analysis_tab.dart';
 import '../widgets/ranking_tab.dart';
+import '../utils/tier_names.dart';
 
 // ── 상태탭 팔레트 (2026-09-04 색상 프리셋: 기능·표현 전부 유지, 색만 역할 색으로 연결) ──
 // 승·일시정지 = 승리색 / 패·중지 = 패배색(테라코타) / 무 = 중립 회색
@@ -3709,6 +3710,9 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
     Color resultColor = _wdlDraw(context);
     if (result.contains('승')) resultColor = _wdlWin(context);
     else if (result.contains('패')) resultColor = _wdlLose(context);
+    // 경기 당시 내 등급 로고 (등급 미수집 경기는 null → 로고 없음)
+    final tierIcon = tierIconUrlForDivision(match['division'],
+        managerMode: _matchMode == 'manager_mode');
 
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
@@ -3748,9 +3752,27 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
           mainAxisAlignment: MainAxisAlignment.center,
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            Text(
-              match['score'] ?? '',
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // 경기 당시 내 등급 로고를 스코어 왼쪽에 (2026-12-09 사용자 지정 위치 — 처음엔 슈퍼 챔피언스만, 같은 날 전 등급으로 확대).
+                // 스코어 줄 안에 넣어, 승부차기 줄이 있는 카드에서는 그 줄 폭 안에 들어가 상대명 칸을 덜 줄인다.
+                // 스코어는 오른쪽 끝 기준이라 로고 유무와 무관하게 같은 자리에 온다.
+                if (tierIcon != null)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: Image.network(
+                      tierIcon,
+                      width: 24,
+                      height: 24,
+                      errorBuilder: (c, e, s) => const SizedBox.shrink(),
+                    ),
+                  ),
+                Text(
+                  match['score'] ?? '',
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+              ],
             ),
             // 승부차기 표기: "2:2" + "승부차기 1:4" (사용자 지정 형식)
             if (match['penalty_score'] != null)
