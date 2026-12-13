@@ -661,6 +661,13 @@ class ApiService {
         timeoutSec: 15);
   }
 
+  // 승부차기 골키퍼 교체 통계 (2026-12-13, 웹 대시보드와 동일 API — 내 기록·전체 비교·매크로 신청 요약)
+  Future<Map<String, dynamic>> getGkSubStats(String username) async {
+    return _authGet(
+        '/api/user/gk-sub-stats?username=${Uri.encodeComponent(username)}',
+        timeoutSec: 15);
+  }
+
   // 시즌 D-day 조회
   Future<Map<String, dynamic>> getSeasonInfo() async {
     try {

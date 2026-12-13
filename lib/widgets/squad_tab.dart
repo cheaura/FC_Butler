@@ -14,6 +14,7 @@ import '../constants/positions.dart';
 import '../services/api_service.dart';
 import '../services/trait_store.dart';
 import '../services/player_meta_store.dart';
+import '../services/user_squad_recent_store.dart';
 import '../services/ovr_formula.dart';
 import '../utils/fc_format.dart';
 import 'badges.dart';
@@ -930,6 +931,8 @@ class _SquadTabState extends State<SquadTab> with AutomaticKeepAliveClientMixin 
         return;
       }
       final rows = (d['players'] as List? ?? []).map((p) => Map<String, dynamic>.from(p)).toList();
+      // 불러오기에 성공한 감독명만 최근 검색에 남긴다 (2026-12-13)
+      await UserSquadRecentStore.add(name, mode);
       // 불러온 포지션 그대로 커스텀 슬롯 구성
       setState(() {
         _slots = rows.map((p) {
@@ -981,16 +984,22 @@ class _SquadTabState extends State<SquadTab> with AutomaticKeepAliveClientMixin 
     }
   }
 
-  void _openUserSquadSheet() {
+  Future<void> _openUserSquadSheet() async {
     final nameCtrl = TextEditingController();
     var mode = 'manager';
+    // 최근에 불러온 감독명 (2026-12-13) — 누르면 그 감독명·모드로 바로 불러온다
+    var recent = await UserSquadRecentStore.load();
+    if (!mounted) return;
+    final mute = PanenkaTokens.of(context).mute;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       builder: (context) => StatefulBuilder(
         builder: (context, setSheet) => Padding(
           padding: EdgeInsets.only(left: 16, right: 16, top: 16, bottom: MediaQuery.of(context).viewInsets.bottom + 16),
-          child: Column(
+          // 작은 화면에서 키보드가 올라와도 넘치지 않게 스크롤
+          child: SingleChildScrollView(
+              child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1014,6 +1023,41 @@ class _SquadTabState extends State<SquadTab> with AutomaticKeepAliveClientMixin 
                   _loadUserSquad(nameCtrl.text.trim(), mode);
                 },
               ),
+              // 최근 검색 — 입력칸 바로 아래 한 줄 (키보드가 올라와도 가려지지 않는 자리, 가로로 넘겨 본다)
+              if (recent.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text('최근 검색', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: _subColor)),
+                const SizedBox(height: 4),
+                SizedBox(
+                  height: 36,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: recent.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 6),
+                    itemBuilder: (_, i) {
+                      final r = recent[i];
+                      final rName = r['name'].toString();
+                      final rMode = r['mode']?.toString() ?? 'manager';
+                      return InputChip(
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        visualDensity: VisualDensity.compact,
+                        avatar: Icon(Icons.history, size: 15, color: mute),
+                        label: Text('$rName · ${rMode == '1vs1' ? '1vs1' : '감독모드'}',
+                            style: const TextStyle(fontSize: 12)),
+                        deleteIcon: Icon(Icons.close, size: 16, color: mute),
+                        onPressed: () {
+                          Navigator.pop(context);
+                          _loadUserSquad(rName, rMode);
+                        },
+                        onDeleted: () async {
+                          final list = await UserSquadRecentStore.remove(rName, rMode);
+                          setSheet(() => recent = list);
+                        },
+                      );
+                    },
+                  ),
+                ),
+              ],
               const SizedBox(height: 12),
               SizedBox(
                 width: double.infinity,
@@ -1027,7 +1071,7 @@ class _SquadTabState extends State<SquadTab> with AutomaticKeepAliveClientMixin 
                 ),
               ),
             ],
-          ),
+          )),
         ),
       ),
     );

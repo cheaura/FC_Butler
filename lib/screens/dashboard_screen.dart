@@ -15,6 +15,7 @@ import 'notifications_screen.dart';
 import 'market_tab.dart';
 import 'analysis_tab.dart';
 import '../widgets/ranking_tab.dart';
+import '../widgets/gk_sub_stats_card.dart';
 import '../utils/tier_names.dart';
 
 // ── 상태탭 팔레트 (2026-09-04 색상 프리셋: 기능·표현 전부 유지, 색만 역할 색으로 연결) ──
@@ -74,6 +75,7 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
 
   // 시간대별 승률 (2026-07-25, 웹 대시보드 카드 이식)
   Map<String, dynamic>? _hourlyWinrateData;
+  Map<String, dynamic>? _gkSubStatsData; // 승부차기 골키퍼 교체 통계 (2026-12-13)
   int? _hwSelectedWindow;  // 히트맵에서 탭한 셀 (구간 인덱스)
   int? _hwSelectedHour;    // 히트맵에서 탭한 셀 (시간)
   
@@ -92,6 +94,7 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
   List<Map<String, dynamic>> _matchHistory = [];
   bool _matchHistoryLoading = false;
   Map<String, num> _matchStats = {};  // 서버 statistics (win_rate는 소수) — 2026-09-05
+  Map<String, dynamic> _matchPkStats = {};  // 서버 pk_statistics: 승부차기 전적·GK 교체 전적 (2026-12-13)
   int _displayedMatchCount = 10;  // 처음에 10경기만 표시
   final int _matchesPerPage = 10;  // 한 번에 로드할 경기 수
 
@@ -127,6 +130,7 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
           _loadRankScoreStatistics();
           _loadMatchCountStatistics();
           _loadHourlyWinrate();
+          _loadGkSubStats();
         }
       } else if (_tabController.index == 2 && _selectedAccount != null && _selectedAccount!.isNotEmpty) {
         // 전적 탭: 최초 1회만 로드 (이후 스와이프로 갱신)
@@ -331,6 +335,19 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
     }
   }
 
+  // 승부차기 골키퍼 교체 통계 — 실패해도 카드 안에 사유만 보여 준다 (다른 통계 로딩에 영향 없음)
+  Future<void> _loadGkSubStats() async {
+    if (_selectedAccount == null || _selectedAccount!.isEmpty) return;
+    try {
+      final data = await _apiService.getGkSubStats(_selectedAccount!);
+      if (mounted) setState(() => _gkSubStatsData = data);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _gkSubStatsData = {'success': false, 'error': '불러오지 못했습니다'});
+      }
+    }
+  }
+
   Future<void> _loadHourlyWinrate() async {
     if (_selectedAccount == null || _selectedAccount!.isEmpty) return;
 
@@ -407,6 +424,7 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
         if (data['success'] == true) {
           _matchHistory = List<Map<String, dynamic>>.from(data['matches'] ?? []);
           _matchStats = Map<String, num>.from(data['statistics'] ?? {});
+          _matchPkStats = data['pk_statistics'] is Map ? Map<String, dynamic>.from(data['pk_statistics']) : {};
           _matchSeasons = List<Map<String, dynamic>>.from(data['seasons'] ?? []);
           // 선택 시즌이 목록에 없으면(모드 전환 등) 전체로 복귀
           if (_matchSeason != 'all' && !_matchSeasons.any((s) => _seasonKey(s['season_id']) == _matchSeason)) {
@@ -415,6 +433,7 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
         } else {
           _matchHistory = [];
           _matchStats = {};
+          _matchPkStats = {};
         }
         _matchHistoryLoading = false;
       });
@@ -422,6 +441,7 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
       setState(() {
         _matchHistory = [];
         _matchStats = {};
+        _matchPkStats = {};
         _matchHistoryLoading = false;
       });
       if (mounted) {
@@ -1969,6 +1989,7 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
                 _loadRankScoreStatistics();
                 _loadMatchCountStatistics();
                 _loadHourlyWinrate();
+                _loadGkSubStats();
                 _loadMatchHistory();
               },
             ),
@@ -1989,6 +2010,7 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
         _loadRankScoreStatistics();
         _loadMatchCountStatistics();
         _loadHourlyWinrate();
+        _loadGkSubStats();
       },
       child: SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
@@ -2011,6 +2033,10 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
 
             // 시간대별 승률 히트맵
             _buildHourlyWinrateCard(),
+            const SizedBox(height: 24),
+
+            // 승부차기 골키퍼 교체 통계 (2026-12-13)
+            GkSubStatsCard(response: _gkSubStatsData),
           ],
         ),
       ),
@@ -3591,14 +3617,20 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
                 Card(
                   child: Padding(
                     padding: const EdgeInsets.all(16.0),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceAround,
+                    child: Column(
                       children: [
-                        // 승무패 색 통일 (상태탭 A안 규칙 — 2026-08-19)
-                        _buildStatItem('승', _matchStats['wins'] ?? 0, _wdlWin(context)),
-                        _buildStatItem('무', _matchStats['draws'] ?? 0, _wdlDraw(context)),
-                        _buildStatItem('패', _matchStats['losses'] ?? 0, _wdlLose(context)),
-                        _buildStatItem('승률', _matchStats['win_rate'] ?? 0, _wdlWin(context), isRate: true),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceAround,
+                          children: [
+                            // 승무패 색 통일 (상태탭 A안 규칙 — 2026-08-19)
+                            _buildStatItem('승', _matchStats['wins'] ?? 0, _wdlWin(context)),
+                            _buildStatItem('무', _matchStats['draws'] ?? 0, _wdlDraw(context)),
+                            _buildStatItem('패', _matchStats['losses'] ?? 0, _wdlLose(context)),
+                            _buildStatItem('승률', _matchStats['win_rate'] ?? 0, _wdlWin(context), isRate: true),
+                          ],
+                        ),
+                        // 승부차기 전적·GK 교체 전적 (2026-12-13) — 위 전적과 같은 필터 기준, 승부차기 경기가 있을 때만
+                        PkRecordLines(stats: _matchPkStats, showGkSub: _matchMode == 'manager_mode'),
                       ],
                     ),
                   ),

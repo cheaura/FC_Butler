@@ -3,7 +3,7 @@ import '../providers/theme_provider.dart';
 import '../utils/fc_format.dart';
 
 // 일별 달력 (2026-11-09, 검색 탭 '일별' 세그 F안)
-// - 7열 월 달력. 칸: 날짜 · 승-무-패 · FC (세 줄은 폰 폭에 안 들어가 승률은 선택일 상세에서)
+// - 7열 월 달력. 칸: 날짜 · 승률 · FC (2026-12-13: 승-무-패 → 승률. 전적은 선택일 상세에서)
 // - 오늘 = 강조색 테두리, 선택 = 강조 연한 바탕
 // - 표식 점: 노랑 = 이달 최다 채굴일, 강조색 = 이달 최고 승률일(서버 기준 5경기 이상)
 // - 승·무·패 숫자는 한 가지 색 (사용자 지정: 색 구분 금지)
@@ -211,7 +211,8 @@ class DailyCalendar extends StatelessWidget {
                 FittedBox(
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerLeft,
-                  child: Text('${rec.wins}-${rec.draws}-${rec.losses}',
+                  // 칸에는 승률만 (2026-12-13 사용자 지정) — 승·무·패는 칸을 눌렀을 때 상세에서 보인다
+                  child: Text('${rec.winRate.toStringAsFixed(1)}%',
                       maxLines: 1, softWrap: false, style: numStyle),
                 ),
                 const Spacer(),
