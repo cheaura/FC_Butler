@@ -668,6 +668,14 @@ class ApiService {
         timeoutSec: 15);
   }
 
+  // 일별 달력 (2026-12-16, 모니터 '일별' 탭 — 웹 대시보드 일별 탭과 동일 API)
+  // mode: manager | 1vs1, month: YYYY-MM
+  Future<Map<String, dynamic>> getDailyCalendar(String username, String mode, String month) async {
+    return _authGet(
+        '/api/user/daily-calendar?username=${Uri.encodeComponent(username)}&mode=$mode&month=$month',
+        timeoutSec: 30);
+  }
+
   // 시즌 D-day 조회
   Future<Map<String, dynamic>> getSeasonInfo() async {
     try {

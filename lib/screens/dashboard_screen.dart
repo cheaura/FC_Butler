@@ -16,6 +16,7 @@ import 'market_tab.dart';
 import 'analysis_tab.dart';
 import '../widgets/ranking_tab.dart';
 import '../widgets/gk_sub_stats_card.dart';
+import '../widgets/monitor_daily_tab.dart';
 import '../utils/tier_names.dart';
 
 // ── 상태탭 팔레트 (2026-09-04 색상 프리셋: 기능·표현 전부 유지, 색만 역할 색으로 연결) ──
@@ -116,7 +117,7 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _selectedAccount = widget.username;
-    _tabController = TabController(length: 6, vsync: this);
+    _tabController = TabController(length: 7, vsync: this); // 2026-12-16: '일별' 탭 추가 (전적 다음, 4번째)
     
     // 탭 전환 리스너 추가
     _tabController.addListener(() {
@@ -635,6 +636,7 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
                   PillBarItem(Icons.dashboard, '상태'),
                   PillBarItem(Icons.bar_chart, '통계'),
                   PillBarItem(Icons.list, '전적'),
+                  PillBarItem(Icons.calendar_month, '일별'),
                   PillBarItem(Icons.emoji_events, '랭킹'),
                   PillBarItem(Icons.storefront, '이적시장'),
                   PillBarItem(Icons.pie_chart, '전적분석'),
@@ -652,6 +654,13 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
           _buildStatusTab(),
           _buildStatisticsTab(),
           _buildMatchHistoryTab(),
+          // 일별 달력 (2026-12-16): 검색 탭에서 내 감독명을 찾지 않고도 날짜별 승률·채굴 FC를 본다.
+          // 계정 전환 시 다시 조회하도록 계정명을 key로 사용
+          MonitorDailyTab(
+            key: ValueKey('daily-$_selectedAccount'),
+            username: _selectedAccount,
+            header: _buildAccountDropdown(),
+          ),
           const RankingTab(),  // 넥슨 직접 크롤링 — 공용 위젯 (게스트 홈과 공유)
           // 계정 전환 시 상태가 초기화되도록 계정명을 key로 사용
           MarketTab(key: ValueKey('market-$_selectedAccount'), username: _selectedAccount),
