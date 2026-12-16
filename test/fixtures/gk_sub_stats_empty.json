@@ -1,0 +1,387 @@
+{
+ "success": true,
+ "data": {
+  "username": "내계정",
+  "mine": {
+   "with_sub": {
+    "games": 24,
+    "wins": 18,
+    "losses": 6,
+    "win_rate": 75.0,
+    "avg_conceded": 3.62,
+    "avg_scored": 4.33
+   },
+   "without_sub": {
+    "games": 868,
+    "wins": 463,
+    "losses": 405,
+    "win_rate": 53.3,
+    "avg_conceded": 4.02,
+    "avg_scored": 3.94
+   },
+   "diff_pp": 21.7,
+   "z": null,
+   "verdict": "insufficient",
+   "min_sample": 30
+  },
+  "all_users": {
+   "with_sub": {
+    "games": 217,
+    "wins": 121,
+    "losses": 96,
+    "win_rate": 55.8,
+    "avg_conceded": 3.88,
+    "avg_scored": 4.12
+   },
+   "without_sub": {
+    "games": 98696,
+    "wins": 49509,
+    "losses": 49187,
+    "win_rate": 50.2,
+    "avg_conceded": 3.91,
+    "avg_scored": 3.94
+   },
+   "diff_pp": 5.6,
+   "z": 1.65,
+   "verdict": "not_significant",
+   "min_sample": 30
+  },
+  "nexon": {
+   "with_sub": {
+    "games": 267,
+    "wins": 173,
+    "losses": 94,
+    "win_rate": 64.8,
+    "avg_conceded": 3.64,
+    "avg_scored": 4.07
+   },
+   "without_sub": {
+    "games": 94305,
+    "wins": 47113,
+    "losses": 47192,
+    "win_rate": 50.0,
+    "avg_conceded": 3.99,
+    "avg_scored": 3.99
+   },
+   "diff_pp": 14.8,
+   "z": 4.84,
+   "verdict": "significant",
+   "min_sample": 30,
+   "matches": 47286
+  },
+  "macro": {
+   "requests": 64,
+   "not_done": 1,
+   "finished": 64,
+   "pending": 0,
+   "no_result": 0,
+   "applied": 63,
+   "unconfirmed": 1,
+   "unchecked": 0,
+   "went_to_pk": 24,
+   "pk_wins": 18,
+   "last_request_at": "2026-12-16T07:20:38"
+  },
+  "analysis": {
+   "period": {
+    "from": null,
+    "to": null
+   },
+   "keeper": null,
+   "games": 0,
+   "unconfirmed": 0,
+   "outcome": {
+    "games": 63,
+    "win": 23,
+    "lose": 16,
+    "draw": 0,
+    "pk_win": 18,
+    "pk_lose": 6
+   },
+   "by_situation": {
+    "winning": {
+     "games": 0,
+     "win": 0,
+     "lose": 0,
+     "draw": 0,
+     "pk_win": 0,
+     "pk_lose": 0
+    },
+    "draw": {
+     "games": 0,
+     "win": 0,
+     "lose": 0,
+     "draw": 0,
+     "pk_win": 0,
+     "pk_lose": 0
+    },
+    "losing": {
+     "games": 0,
+     "win": 0,
+     "lose": 0,
+     "draw": 0,
+     "pk_win": 0,
+     "pk_lose": 0
+    },
+    "unknown": {
+     "games": 0,
+     "win": 0,
+     "lose": 0,
+     "draw": 0,
+     "pk_win": 0,
+     "pk_lose": 0
+    }
+   },
+   "after": {
+    "games": 0,
+    "scored_games": 0,
+    "conceded_games": 0,
+    "quiet_games": 0,
+    "scored": 0,
+    "conceded": 0
+   },
+   "pk_test": {
+    "with": {
+     "games": 0,
+     "wins": 18,
+     "rate": 75.0,
+     "low": 55.1,
+     "high": 88.0
+    },
+    "without": {
+     "games": 868,
+     "wins": 463,
+     "rate": 53.3,
+     "low": 50.0,
+     "high": 56.6
+    },
+    "diff_pp": 21.7,
+    "z": null,
+    "verdict": "insufficient",
+    "min_sample": 30,
+    "detectable_pp": 9.6,
+    "need_10pp": 197,
+    "need_5pp": 791
+   },
+   "play_test": {
+    "games": 39,
+    "wins": 23,
+    "losses": 16,
+    "ci": {
+     "games": 39,
+     "wins": 23,
+     "rate": 59.0,
+     "low": 43.4,
+     "high": 72.9
+    },
+    "z": 1.12,
+    "verdict": "unclear",
+    "min_sample": 30,
+    "detectable_pp": 22.4,
+    "need_10pp": 196,
+    "need_5pp": 784
+   },
+   "play_basis": "all",
+   "play_all": {
+    "wins": 23,
+    "losses": 16
+   },
+   "play_draw": {
+    "wins": 0,
+    "losses": 0
+   },
+   "overall": "insufficient",
+   "slots": [
+    {
+     "slot": 7,
+     "requests": 64,
+     "first_at": "2026-12-13T16:17:52",
+     "last_at": "2026-12-16T07:20:38"
+    }
+   ],
+   "lines": [
+    "승부차기까지 간 교체 경기는 24경기 18승, 승률 75.0%입니다. 교체 없이 치른 승부차기는 868경기 승률 53.3%로, 차이는 +21.7%p입니다. 한쪽이 30경기 미만이라 아직 판단하기 이릅니다.",
+    "교체 뒤 승부차기 전에 끝난 경기는 39경기 23승 16패입니다. 교체 순간의 점수 기록이 없어 이기던 경기와 지던 경기가 섞여 있으므로, 이 숫자로는 교체 뒤 실점이 늘었는지 판정하지 않습니다. 교체 순간의 점수가 기록된 경기가 쌓이면 동점에서 교체한 경기만으로 판정합니다.",
+    "표본 기준: 승부차기 승률 10%p 차이를 가려내려면 교체한 승부차기가 약 254경기, 5%p 차이는 약 8,102경기 필요합니다 (현재 24경기).",
+    "종합: 지금까지 기록으로는 교체를 유지하는 쪽이 유리합니다."
+   ]
+  },
+  "analysis_all": {
+   "period": {
+    "from": null,
+    "to": null
+   },
+   "keeper": null,
+   "games": 405,
+   "unconfirmed": 44,
+   "outcome": {
+    "games": 405,
+    "win": 100,
+    "lose": 88,
+    "draw": 0,
+    "pk_win": 121,
+    "pk_lose": 96
+   },
+   "by_situation": {
+    "winning": {
+     "games": 0,
+     "win": 0,
+     "lose": 0,
+     "draw": 0,
+     "pk_win": 0,
+     "pk_lose": 0
+    },
+    "draw": {
+     "games": 0,
+     "win": 0,
+     "lose": 0,
+     "draw": 0,
+     "pk_win": 0,
+     "pk_lose": 0
+    },
+    "losing": {
+     "games": 0,
+     "win": 0,
+     "lose": 0,
+     "draw": 0,
+     "pk_win": 0,
+     "pk_lose": 0
+    },
+    "unknown": {
+     "games": 405,
+     "win": 100,
+     "lose": 88,
+     "draw": 0,
+     "pk_win": 121,
+     "pk_lose": 96
+    }
+   },
+   "after": {
+    "games": 0,
+    "scored_games": 0,
+    "conceded_games": 0,
+    "quiet_games": 0,
+    "scored": 0,
+    "conceded": 0
+   },
+   "pk_test": {
+    "with": {
+     "games": 217,
+     "wins": 121,
+     "rate": 55.8,
+     "low": 49.1,
+     "high": 62.2
+    },
+    "without": {
+     "games": 98696,
+     "wins": 49509,
+     "rate": 50.2,
+     "low": 49.9,
+     "high": 50.5
+    },
+    "diff_pp": 5.6,
+    "z": 1.65,
+    "verdict": "unclear",
+    "min_sample": 30,
+    "detectable_pp": 9.5,
+    "need_10pp": 197,
+    "need_5pp": 791
+   },
+   "play_test": {
+    "games": 188,
+    "wins": 100,
+    "losses": 88,
+    "ci": {
+     "games": 188,
+     "wins": 100,
+     "rate": 53.2,
+     "low": 46.1,
+     "high": 60.2
+    },
+    "z": 0.88,
+    "verdict": "unclear",
+    "min_sample": 30,
+    "detectable_pp": 10.2,
+    "need_10pp": 196,
+    "need_5pp": 784
+   },
+   "play_basis": "all",
+   "play_all": {
+    "wins": 100,
+    "losses": 88
+   },
+   "play_draw": {
+    "wins": 0,
+    "losses": 0
+   },
+   "overall": "unclear",
+   "slots": [
+    {
+     "slot": 7,
+     "requests": 137,
+     "first_at": "2026-12-13T14:20:57",
+     "last_at": "2026-12-16T16:28:31"
+    },
+    {
+     "slot": 1,
+     "requests": 107,
+     "first_at": "2026-12-13T20:04:20",
+     "last_at": "2026-12-16T16:12:00"
+    },
+    {
+     "slot": 6,
+     "requests": 109,
+     "first_at": "2026-12-14T10:11:57",
+     "last_at": "2026-12-16T15:42:12"
+    },
+    {
+     "slot": 5,
+     "requests": 26,
+     "first_at": "2026-12-14T15:22:40",
+     "last_at": "2026-12-15T15:21:05"
+    },
+    {
+     "slot": 3,
+     "requests": 50,
+     "first_at": "2026-12-14T15:46:35",
+     "last_at": "2026-12-16T15:57:49"
+    },
+    {
+     "slot": 4,
+     "requests": 20,
+     "first_at": "2026-12-14T20:24:23",
+     "last_at": "2026-12-16T08:32:06"
+    }
+   ],
+   "lines": [
+    "승부차기까지 간 교체 경기는 217경기 121승, 승률 55.8%입니다. 교체 없이 치른 승부차기는 98,696경기 승률 50.2%로, 차이는 +5.6%p입니다. 이 정도 차이는 우연으로도 나올 수 있습니다. 지금 표본으로는 9.5%p 넘게 벌어져야 가려낼 수 있습니다.",
+    "교체 뒤 승부차기 전에 끝난 경기는 188경기 100승 88패입니다. 교체 순간의 점수 기록이 없어 이기던 경기와 지던 경기가 섞여 있으므로, 이 숫자로는 교체 뒤 실점이 늘었는지 판정하지 않습니다. 교체 순간의 점수가 기록된 경기가 쌓이면 동점에서 교체한 경기만으로 판정합니다.",
+    "표본 기준: 승부차기 승률 10%p 차이를 가려내려면 교체한 승부차기가 약 197경기, 5%p 차이는 약 791경기 필요합니다 (현재 217경기).",
+    "종합: 교체한 경기와 안 한 경기의 차이가 우연 범위 안이라, 유리한지 불리한지 아직 가려지지 않았습니다."
+   ]
+  },
+  "keepers": [
+   {
+    "season": "",
+    "name": "",
+    "games": 63,
+    "first_at": "2026-12-13T16:17:52",
+    "last_at": "2026-12-16T07:20:38"
+   },
+   {
+    "season": "ICON TM",
+    "name": "레프 야신",
+    "games": 41,
+    "first_at": "2026-12-17T10:00:00",
+    "last_at": "2026-12-20T10:00:00"
+   },
+   {
+    "season": "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+    "name": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+    "games": 1234,
+    "first_at": "2026-12-21T10:00:00",
+    "last_at": "2026-12-22T10:00:00"
+   }
+  ]
+ }
+}

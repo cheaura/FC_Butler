@@ -662,10 +662,10 @@ class ApiService {
   }
 
   // 승부차기 골키퍼 교체 통계 (2026-12-13, 웹 대시보드와 동일 API — 내 기록·전체 비교·매크로 신청 요약)
-  Future<Map<String, dynamic>> getGkSubStats(String username) async {
-    return _authGet(
-        '/api/user/gk-sub-stats?username=${Uri.encodeComponent(username)}',
-        timeoutSec: 15);
+  // filters(2026-12-16): from·to(YYYY-MM-DD), gk_season·gk_name 또는 gk_none=1 — 기간과 골키퍼는 따로·함께 걸 수 있다
+  Future<Map<String, dynamic>> getGkSubStats(String username, {Map<String, String> filters = const {}}) async {
+    final query = <String, String>{'username': username, ...filters};
+    return _authGet('/api/user/gk-sub-stats?${Uri(queryParameters: query).query}', timeoutSec: 15);
   }
 
   // 일별 달력 (2026-12-16, 모니터 '일별' 탭 — 웹 대시보드 일별 탭과 동일 API)

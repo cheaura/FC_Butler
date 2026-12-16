@@ -77,6 +77,8 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
   // 시간대별 승률 (2026-07-25, 웹 대시보드 카드 이식)
   Map<String, dynamic>? _hourlyWinrateData;
   Map<String, dynamic>? _gkSubStatsData; // 승부차기 골키퍼 교체 통계 (2026-12-13)
+  GkSubFilter _gkSubFilter = const GkSubFilter(); // 조회 조건: 기간·골키퍼 (2026-12-16)
+  String? _gkSubFilterAccount; // 위 조건을 건 계정 — 계정이 바뀌면 골키퍼 선택만 '전체'로 되돌린다
   int? _hwSelectedWindow;  // 히트맵에서 탭한 셀 (구간 인덱스)
   int? _hwSelectedHour;    // 히트맵에서 탭한 셀 (시간)
   
@@ -339,14 +341,33 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
   // 승부차기 골키퍼 교체 통계 — 실패해도 카드 안에 사유만 보여 준다 (다른 통계 로딩에 영향 없음)
   Future<void> _loadGkSubStats() async {
     if (_selectedAccount == null || _selectedAccount!.isEmpty) return;
+    final account = _selectedAccount!;
+    if (_gkSubFilterAccount != account) {
+      // 골키퍼 목록은 계정마다 다르다 — 다른 계정의 골키퍼 조건을 들고 가지 않는다 (기간은 그대로)
+      _gkSubFilterAccount = account;
+      _gkSubFilter = _gkSubFilter.withKeeper('all');
+    }
+    final filter = _gkSubFilter;
     try {
-      final data = await _apiService.getGkSubStats(_selectedAccount!);
-      if (mounted) setState(() => _gkSubStatsData = data);
+      final data = await _apiService.getGkSubStats(account, filters: filter.toQuery());
+      // 응답을 기다리는 사이 계정이나 조건이 바뀌었으면 늦게 온 응답은 버린다
+      if (mounted && _selectedAccount == account && identical(_gkSubFilter, filter)) {
+        setState(() => _gkSubStatsData = data);
+      }
     } catch (e) {
-      if (mounted) {
+      if (mounted && _selectedAccount == account && identical(_gkSubFilter, filter)) {
         setState(() => _gkSubStatsData = {'success': false, 'error': '불러오지 못했습니다'});
       }
     }
+  }
+
+  // 골키퍼 교체 카드에서 기간·골키퍼 조건을 바꿨을 때
+  void _onGkSubFilterChanged(GkSubFilter filter) {
+    setState(() {
+      _gkSubFilter = filter;
+      _gkSubStatsData = null; // 불러오는 중 표시
+    });
+    _loadGkSubStats();
   }
 
   Future<void> _loadHourlyWinrate() async {
@@ -2045,7 +2066,11 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
             const SizedBox(height: 24),
 
             // 승부차기 골키퍼 교체 통계 (2026-12-13)
-            GkSubStatsCard(response: _gkSubStatsData),
+            GkSubStatsCard(
+              response: _gkSubStatsData,
+              filter: _gkSubFilter,
+              onFilterChanged: _onGkSubFilterChanged,
+            ),
           ],
         ),
       ),
