@@ -74,6 +74,7 @@ class _SquadTabState extends State<SquadTab> with AutomaticKeepAliveClientMixin 
   final Map<int, Map<String, dynamic>> _fields = {}; // spid → player-fields
   bool _userLoading = false; // 유저 스쿼드 불러오는 중
   final GlobalKey _pitchKey = GlobalKey(); // 필드 캡처용 RepaintBoundary
+  final GlobalKey _shareBtnKey = GlobalKey(); // '이미지' 버튼 — 공유 창 기준 위치(iOS)
 
   static const _topOptions = [200, 1000, 3000, 5000, 10000];
   static const _payLimit = 315; // 급여 상한 (초과 시에만 강조 — 2026-10-29 패치로 310→315)
@@ -2155,8 +2156,24 @@ class _SquadTabState extends State<SquadTab> with AutomaticKeepAliveClientMixin 
     _scheduleCalc();
   }
 
+  /// 공유 창을 띄울 기준 위치 — '이미지' 버튼의 화면 좌표.
+  /// iOS는 Xcode 26 이후 빌드에서 share_plus(12.0.1 미만)가 아이폰에도 이 값을 요구한다.
+  /// 비어 있거나 화면 밖으로 나가면 공유가 PlatformException으로 실패한다 (2026-12-18).
+  Rect _shareOrigin() {
+    final Rect screen = Offset.zero & MediaQuery.sizeOf(context);
+    final RenderBox? box = _shareBtnKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box != null && box.hasSize) {
+      final Rect rect = (box.localToGlobal(Offset.zero) & box.size).intersect(screen);
+      if (rect.width > 0 && rect.height > 0) return rect;
+    }
+    // 버튼 위치를 못 구하면 화면 가운데의 작은 영역으로 대신한다
+    return Rect.fromCenter(center: screen.center, width: 1, height: 1);
+  }
+
   // ── 이미지 공유 (RepaintBoundary 캡처 — 웹 html2canvas 대응) ──
   Future<void> _shareImage() async {
+    // 기준 위치는 비동기 작업 전에 구해 둔다 (그 뒤에는 화면이 바뀌었을 수 있음)
+    final Rect origin = _shareOrigin();
     try {
       final boundary = _pitchKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
       if (boundary == null) return;
@@ -2170,7 +2187,7 @@ class _SquadTabState extends State<SquadTab> with AutomaticKeepAliveClientMixin 
           '_${two(ts.hour)}${two(ts.minute)}.png';
       final file = File(path);
       await file.writeAsBytes(byteData.buffer.asUint8List());
-      await Share.shareXFiles([XFile(path)]);
+      await Share.shareXFiles([XFile(path)], sharePositionOrigin: origin);
     } catch (e) {
       print('[SquadTab] 이미지 공유 실패: $e');
       if (mounted) {
@@ -2882,8 +2899,9 @@ class _SquadTabState extends State<SquadTab> with AutomaticKeepAliveClientMixin 
   }
 
   Widget _actionBar() {
-    Widget btn(IconData icon, String label, VoidCallback onTap) => Expanded(
+    Widget btn(IconData icon, String label, VoidCallback onTap, {Key? key}) => Expanded(
           child: OutlinedButton.icon(
+            key: key,
             onPressed: onTap,
             icon: Icon(icon, size: 15),
             label: Text(label, style: const TextStyle(fontSize: 12)),
@@ -2898,7 +2916,7 @@ class _SquadTabState extends State<SquadTab> with AutomaticKeepAliveClientMixin 
         const SizedBox(width: 6),
         btn(Icons.refresh, '초기화', _clearSquad),
         const SizedBox(width: 6),
-        btn(Icons.ios_share, '이미지', _shareImage),
+        btn(Icons.ios_share, '이미지', _shareImage, key: _shareBtnKey),
       ],
     );
   }
