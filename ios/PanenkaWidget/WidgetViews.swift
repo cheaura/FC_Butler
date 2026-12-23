@@ -191,6 +191,7 @@ struct Foot: View {
             if !snap.fetchedAt.isEmpty {
                 Text("\(snap.fetchedAt) 기준").font(bodyFont(11)).foregroundStyle(Palette.mute).lineLimit(1).fixedSize()
             }
+            NextPill()
             RefreshButton()
         }
         .padding(.leading, 14).padding(.trailing, 4)
@@ -276,6 +277,74 @@ struct FlowBar: View {
 
 // ───────────────────────────────────────────── 홈 화면 위젯
 
+// ───────────────────────────────────────────── 다음 계정 · 감독으로 넘기기 (2026-12-24)
+
+/// 넘김 버튼이 쓰는 값: 이 위젯의 자리 이름, 지금 몇 번째인지, 모두 몇 개인지 (count가 2보다 작으면 버튼을 그리지 않는다)
+struct SwitchInfo {
+    var slot = ""
+    var index = 0
+    var count = 0
+}
+
+private struct SwitchInfoKey: EnvironmentKey {
+    static let defaultValue = SwitchInfo()
+}
+
+extension EnvironmentValues {
+    var switchInfo: SwitchInfo {
+        get { self[SwitchInfoKey.self] }
+        set { self[SwitchInfoKey.self] = newValue }
+    }
+}
+
+/// 넘김 버튼 (가로 · 큰 위젯의 맨 아래 줄): "2/3 ›" — 누르면 다음 계정 · 감독
+struct NextPill: View {
+    @Environment(\.switchInfo) private var info
+
+    var body: some View {
+        if info.count > 1 {
+            Button(intent: NextAccountIntent(slot: info.slot)) {
+                HStack(spacing: 3) {
+                    Text("\(info.index + 1)/\(info.count)").font(numFont(14))
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 9)
+                .frame(height: 24)
+                .background(Capsule().fill(Color.white.opacity(0.14)))
+                .frame(height: 36)                 // 누르는 자리는 그림보다 넉넉하게
+                .padding(.horizontal, 3)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("다음 계정 보기, \(info.count)개 가운데 \(info.index + 1)번째")
+        }
+    }
+}
+
+/// 작은 위젯의 이름 자리: 계정 · 감독이 둘 이상이면 이름 옆에 ›가 붙고, 누르면 다음 것으로 넘어간다
+struct SwitchName: View {
+    @Environment(\.switchInfo) private var info
+    let name: String
+
+    var body: some View {
+        if info.count > 1 {
+            Button(intent: NextAccountIntent(slot: info.slot)) {
+                HStack(spacing: 3) {
+                    Text(name).font(bodyFont(12, .bold)).lineLimit(1)
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .heavy))
+                }
+                .frame(height: 26)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(name), 다음 계정 보기")
+        } else {
+            Text(name).font(bodyFont(12, .bold)).lineLimit(1)
+        }
+    }
+}
+
 struct SmallView: View {
     let snap: WidgetSnapshot
     let account: WidgetAccount
@@ -284,7 +353,7 @@ struct SmallView: View {
         let colors = Palette.tier(account.tierKey)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 5) {
-                Text(account.name).font(bodyFont(12, .bold)).lineLimit(1)
+                SwitchName(name: account.name)
                 Spacer(minLength: 4)
                 Lamp(account: account, colors: colors)
                 Text(account.shortState).font(bodyFont(11, .medium)).lineLimit(1).fixedSize()
@@ -632,6 +701,7 @@ struct ManagerFoot: View {
             if showTime && !manager.asOf.isEmpty {
                 Text("\(manager.asOf) 랭킹 기준").font(bodyFont(11)).foregroundStyle(Palette.mute).lineLimit(1).fixedSize()
             }
+            NextPill()
             RefreshButton()
         }
         .padding(.leading, 14).padding(.trailing, 4)
@@ -646,7 +716,7 @@ struct ManagerSmallView: View {
         let colors = Palette.manager(manager)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 5) {
-                Text(manager.name).font(bodyFont(12, .bold)).lineLimit(1)
+                SwitchName(name: manager.name)
                 Spacer(minLength: 4)
                 Text(manager.modeLabel).font(bodyFont(11, .medium)).lineLimit(1).fixedSize()
             }

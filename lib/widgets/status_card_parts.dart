@@ -101,6 +101,11 @@ class StatusTierSlab extends StatelessWidget {
   final String protection; // '보호날' 등, 없으면 ''
   final VoidCallback? onResetHighest;
 
+  /// 챔피언스 아래 등급: 매크로가 대기실 화면에서 잘라 올린 그림(위 = 10경기 전적 칸, 아래 = 승급 점수 막대)의 주소. 없으면 빈 목록.
+  final List<String> recordUrls;
+  final List<Size> recordSizes; // 그 그림들의 원본 크기 — 받기 전에 자리를 잡는 데 쓴다
+  final Map<String, String> recordHeaders; // 그림을 받을 때 붙이는 로그인 정보
+
   const StatusTierSlab({
     super.key,
     required this.tier,
@@ -111,7 +116,26 @@ class StatusTierSlab extends StatelessWidget {
     required this.highestScoreTime,
     required this.protection,
     this.onResetHighest,
+    this.recordUrls = const [],
+    this.recordSizes = const [],
+    this.recordHeaders = const {},
   });
+
+  /// 대기실 캡처 그림을 그릴 크기. 가로세로 비율은 지키고 원본보다 키우지 않는다(매크로 미니모드와 같은 규칙).
+  /// 아래 그림(납작한 승급 점수 막대)은 폭 [maxWidth]까지 쓰고, 위 그림(10경기 전적 칸)은 남은 높이를 쓴다.
+  static List<Size> recordDrawSizes(List<Size> sources, double maxWidth, double height) {
+    const gap = 6.0;
+    double scaleOf(Size s, double w, double h) => math.min(1.0, math.min(w / s.width, h / s.height));
+    if (sources.isEmpty) return const [];
+    if (sources.length == 1) {
+      final k = scaleOf(sources[0], maxWidth, height);
+      return [sources[0] * k];
+    }
+    final upper = sources[0], lower = sources[1];
+    final lowK = scaleOf(lower, maxWidth, (height - gap) / 2);
+    final upK = scaleOf(upper, maxWidth, height - gap - lower.height * lowK);
+    return [upper * upK, lower * lowK];
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -155,6 +179,81 @@ class StatusTierSlab extends StatelessWidget {
       );
     }
 
+    final records = recordUrls.isNotEmpty && recordUrls.length == recordSizes.length;
+
+    final Widget? tierLogo = logoUrl == null
+        ? null
+        : Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Image.network(logoUrl,
+                width: 30, height: 30, fit: BoxFit.contain, errorBuilder: (_, __, ___) => const SizedBox.shrink()),
+          );
+    final tierStyle = TextStyle(fontSize: 18, fontWeight: FontWeight.w700, height: 1.2, letterSpacing: -0.3, color: ink);
+    final Widget? protectionBadge = protection.isEmpty
+        ? null
+        : Container(
+            padding: const EdgeInsets.fromLTRB(7, 4, 9, 4),
+            decoration: BoxDecoration(color: Colors.black.withOpacity(0.26), borderRadius: BorderRadius.circular(999)),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(protection == '보호날' ? Icons.shield_outlined : Icons.warning_amber_rounded,
+                    size: 13, color: Colors.white),
+                const SizedBox(width: 4),
+                Text(protection,
+                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, height: 1.0, color: Colors.white)),
+              ],
+            ),
+          );
+
+    // 그림이 있을 때는 등급 이름 자리가 좁다 — 이름을 줄임표로 자르지 않고 글자를 줄여 다 보이게 하고, 보호날 표시는 이름 아래 줄로 내린다
+    final Widget tierRow = Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: records
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    if (tierLogo != null) tierLogo,
+                    Expanded(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(tierText, maxLines: 1, style: tierStyle),
+                      ),
+                    ),
+                  ],
+                ),
+                if (protectionBadge != null) ...[const SizedBox(height: 5), protectionBadge],
+              ],
+            )
+          : Row(
+              children: [
+                if (tierLogo != null) tierLogo,
+                Expanded(child: Text(tierText, maxLines: 1, overflow: TextOverflow.ellipsis, style: tierStyle)),
+                if (protectionBadge != null) ...[const SizedBox(width: 8), protectionBadge],
+              ],
+            ),
+    );
+
+    final Widget scoreRow = Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      stat('랭킹 점수', score, '점'),
+                      if (showRank) ...[const SizedBox(width: 22), stat('순위', rank, '위')],
+                    ],
+                  ),
+                ),
+              );
+
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(18),
@@ -174,64 +273,44 @@ class StatusTierSlab extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Padding(
-                padding: const EdgeInsets.only(right: 6),
-                child: Row(
-                  children: [
-                    if (logoUrl != null)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: Image.network(logoUrl,
-                            width: 30,
-                            height: 30,
-                            fit: BoxFit.contain,
-                            errorBuilder: (_, __, ___) => const SizedBox.shrink()),
-                      ),
-                    Expanded(
-                      child: Text(tierText,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                              fontSize: 18, fontWeight: FontWeight.w700, height: 1.2, letterSpacing: -0.3, color: ink)),
-                    ),
-                    if (protection.isNotEmpty) ...[
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.fromLTRB(7, 4, 9, 4),
-                        decoration: BoxDecoration(
-                            color: Colors.black.withOpacity(0.26), borderRadius: BorderRadius.circular(999)),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(protection == '보호날' ? Icons.shield_outlined : Icons.warning_amber_rounded,
-                                size: 13, color: Colors.white),
-                            const SizedBox(width: 4),
-                            Text(protection,
-                                style: const TextStyle(
-                                    fontSize: 11.5, fontWeight: FontWeight.w700, height: 1.0, color: Colors.white)),
-                          ],
+              if (records)
+                // 챔피언스 아래 등급: 오른쪽 끝에 맞춰 위 = 10경기 전적 칸, 아래 = 승급 점수 막대.
+                // 두 그림의 폭이 달라 등급 이름은 위 그림 옆, 랭킹 점수는 아래 그림 옆에 선다(매크로 미니모드와 같은 배치).
+                LayoutBuilder(builder: (context, box) {
+                  // 보호날 표시가 이름 아래 줄로 내려오면 그만큼 높이를 더 쓴다
+                  final areaHeight = protection.isEmpty ? 104.0 : 116.0;
+                  final inner = box.maxWidth - 6;
+                  final sizes = recordDrawSizes(recordSizes, math.min(190.0, inner * 0.56), 104.0); // 그림 크기는 보호날 표시와 무관하게 같다
+                  final used = sizes.fold<double>(0, (sum, s) => sum + s.height) + 6.0 * (sizes.length - 1);
+                  return SizedBox(
+                    height: areaHeight,
+                    child: Stack(
+                      children: [
+                        Positioned(left: 0, top: 0, right: sizes.first.width + 10, child: tierRow),
+                        Positioned(left: 0, bottom: 0, right: sizes.last.width + 10, child: scoreRow),
+                        Positioned(
+                          right: 6,
+                          top: (areaHeight - used) / 2,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              for (var i = 0; i < sizes.length; i++) ...[
+                                if (i > 0) const SizedBox(height: 6),
+                                _recordImage(recordUrls[i], sizes[i]),
+                              ],
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-              Padding(
-                padding: const EdgeInsets.only(right: 6),
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      stat('랭킹 점수', score, '점'),
-                      if (showRank) ...[const SizedBox(width: 22), stat('순위', rank, '위')],
-                    ],
-                  ),
-                ),
-              ),
+                      ],
+                    ),
+                  );
+                })
+              else ...[
+                tierRow,
+                const SizedBox(height: 14),
+                scoreRow,
+              ],
               const SizedBox(height: 12),
               Container(height: 1, margin: const EdgeInsets.only(right: 6), color: Colors.white.withOpacity(0.14)),
               SizedBox(
@@ -256,6 +335,30 @@ class StatusTierSlab extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  /// 대기실 캡처 그림 한 장: 둥근 모서리 + 옅은 테두리. 새 그림을 받는 동안에는 앞의 그림을 그대로 둔다.
+  Widget _recordImage(String url, Size size) {
+    return Container(
+      width: size.width,
+      height: size.height,
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(borderRadius: BorderRadius.circular(7), color: Colors.black.withOpacity(0.18)),
+      foregroundDecoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(7),
+        border: Border.all(color: Colors.white.withOpacity(0.20), width: 1),
+      ),
+      child: Image.network(
+        url,
+        headers: recordHeaders,
+        width: size.width,
+        height: size.height,
+        fit: BoxFit.fill,
+        gaplessPlayback: true,
+        filterQuality: FilterQuality.medium,
+        errorBuilder: (_, __, ___) => const SizedBox.shrink(),
       ),
     );
   }

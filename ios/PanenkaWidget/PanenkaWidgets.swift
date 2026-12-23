@@ -9,6 +9,8 @@ import WidgetKit
 //   매크로 계정이 아니면(2026-12-24) 같은 위젯들이 감독명 랭킹을 그린다 — 홈 화면 3크기, 잠금 화면은
 //   네모 둘(시즌 승률 · 전적 / 랭킹 점수 · 순위), 동그라미 둘(승률 / 순위).
 //   앱에서 지정한 감독이 여럿(최대 3명)이면 "위젯 편집"에서 보여 줄 감독을 고른다 — 계정 고르기와 같은 자리.
+//   홈 화면 위젯은 계정 · 감독이 둘 이상이면 위젯 안의 넘김 버튼(2026-12-24)으로 다음 것을 바로 본다.
+//   (iOS 위젯은 손가락으로 밀어 넘기는 동작을 받지 못해 버튼으로 만든다. 잠금 화면 위젯은 누르면 새로고침이라 "위젯 편집"으로 고른다.)
 
 @main
 struct PanenkaWidgetBundle: WidgetBundle {
@@ -91,19 +93,59 @@ struct RefreshIntent: AppIntent {
     }
 }
 
+/// 다음 계정 · 감독 버튼: 이 위젯만 한 칸 넘긴다 (끝에서 누르면 처음으로)
+struct NextAccountIntent: AppIntent {
+    static var title: LocalizedStringResource = "다음 계정 보기"
+    static var isDiscoverable: Bool = false
+
+    @Parameter(title: "위젯 자리")
+    var slot: String
+
+    init() {}
+
+    init(slot: String) {
+        self.slot = slot
+    }
+
+    func perform() async throws -> some IntentResult {
+        WidgetStore.advance(slot: slot)
+        WidgetCenter.shared.reloadTimelines(ofKind: "PanenkaHome")
+        return .result()
+    }
+}
+
 // ───────────────────────────────────────────── 값 공급
 
 struct PanenkaEntry: TimelineEntry {
     let date: Date
     let snap: WidgetSnapshot
     let accountName: String?
+    var slot: String = ""   // 넘김 버튼이 쓰는 이 위젯의 자리 이름
+    var shift: Int = 0      // 넘김 버튼으로 넘긴 칸 수
 
-    var account: WidgetAccount? { snap.account(named: accountName) }
+    /// 지금 보여 줄 것의 이름: 위젯 편집에서 고른 것에서 넘긴 칸 수만큼 뒤
+    var shownName: String? { snap.switched(picked: accountName, shift: shift)?.key ?? accountName }
+    var account: WidgetAccount? { snap.account(named: shownName) }
     /// 그릴 감독 (매크로 계정이면 nil)
-    var manager: WidgetManager? { snap.manager(picked: accountName) }
+    var manager: WidgetManager? { snap.manager(picked: shownName) }
+    /// 넘김 버튼에 넘길 값 (넘겨 볼 것이 하나뿐이면 count가 0 — 버튼을 그리지 않는다)
+    var switchInfo: SwitchInfo {
+        guard !slot.isEmpty, let now = snap.switched(picked: accountName, shift: shift) else { return SwitchInfo() }
+        return SwitchInfo(slot: slot, index: now.index, count: snap.switchKeys.count)
+    }
 }
 
 struct PanenkaProvider: AppIntentTimelineProvider {
+    /// 넘김 버튼용 자리 이름: 위젯 편집에서 고른 것 + 크기. 홈 화면 위젯에만 붙인다(잠금 화면 위젯은 넘김 버튼이 없다).
+    private func slot(_ configuration: SelectAccountIntent, _ context: Context) -> String {
+        switch context.family {
+        case .systemSmall: return (configuration.accountName ?? "") + "#small"
+        case .systemMedium: return (configuration.accountName ?? "") + "#medium"
+        case .systemLarge: return (configuration.accountName ?? "") + "#large"
+        default: return ""
+        }
+    }
+
     func placeholder(in context: Context) -> PanenkaEntry {
         PanenkaEntry(date: Date(), snap: .sample, accountName: nil)
     }
@@ -118,12 +160,17 @@ struct PanenkaProvider: AppIntentTimelineProvider {
                 snap = .sample
             }
         }
-        return PanenkaEntry(date: Date(), snap: snap, accountName: configuration.accountName)
+        let slot = context.isPreview ? "" : slot(configuration, context)
+        return PanenkaEntry(date: Date(), snap: snap, accountName: configuration.accountName,
+                            slot: slot, shift: slot.isEmpty ? 0 : WidgetStore.shift(slot: slot))
     }
 
     func timeline(for configuration: SelectAccountIntent, in context: Context) async -> Timeline<PanenkaEntry> {
-        let snap = await WidgetStore.refresh()
-        let entry = PanenkaEntry(date: Date(), snap: snap, accountName: configuration.accountName)
+        // 넘김 버튼을 막 눌렀을 때는 서버에 다시 묻지 않고 저장해 둔 값으로 바로 그린다
+        let snap = WidgetStore.switchedJustNow ? WidgetStore.load() : await WidgetStore.refresh()
+        let slot = slot(configuration, context)
+        let entry = PanenkaEntry(date: Date(), snap: snap, accountName: configuration.accountName,
+                                 slot: slot, shift: slot.isEmpty ? 0 : WidgetStore.shift(slot: slot))
         // 다음 자동 갱신 희망 시각 — 실제 시각은 iOS가 정한다(자주 보는 위젯일수록 자주)
         return Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(15 * 60)))
     }
@@ -160,6 +207,7 @@ struct HomeEntryView: View {
                 NoticeView(snap: entry.snap, small: family == .systemSmall)
             }
         }
+        .environment(\.switchInfo, entry.switchInfo)
         .containerBackground(for: .widget) {
             if let manager = manager {
                 if manager.state == .ranked && family == .systemSmall {

@@ -133,6 +133,20 @@ struct WidgetSnapshot {
         return managers.first
     }
 
+    /// 넘겨 볼 수 있는 것들의 이름 — 감독명 랭킹이면 감독 키, 매크로 계정이면 계정 이름 (보이는 순서)
+    var switchKeys: [String] {
+        managers.isEmpty ? accounts.map { $0.name } : managers.map { $0.key }.filter { !$0.isEmpty }
+    }
+
+    /// 위젯 편집에서 고른 것([picked], 없으면 맨 앞)에서 [shift]칸 넘긴 자리와 그 이름. 넘겨 볼 것이 둘 이상일 때만 값이 있다.
+    func switched(picked: String?, shift: Int) -> (index: Int, key: String)? {
+        let keys = switchKeys
+        guard keys.count > 1 else { return nil }
+        let start = picked.flatMap { keys.firstIndex(of: $0) } ?? 0
+        let index = (start + max(0, shift)) % keys.count
+        return (index, keys[index])
+    }
+
     /// 고른 계정(이름)을 찾는다. 고르지 않았거나 그 계정이 없으면 주 계정(맨 앞).
     func account(named name: String?) -> WidgetAccount? {
         if let name = name, let found = accounts.first(where: { $0.name == name }) { return found }
@@ -225,6 +239,30 @@ enum WidgetStore {
     static func tierKey(_ tierText: String) -> String {
         let clean = tierText.replacingOccurrences(of: " ", with: "")
         return tierKeys.first(where: { clean.contains($0) }) ?? "기타"
+    }
+
+    // ── 위젯 안에서 다음 계정 · 감독으로 넘기기 (2026-12-24) ──
+    // 위젯마다(자리 이름 slot) 몇 칸 넘겼는지를 적어 둔다. 자리 이름은 "위젯 편집에서 고른 것#크기"라서
+    // 편집에서 다른 계정을 고르면 넘긴 칸 수는 0부터 다시 센다.
+    private static let shiftPrefix = "widget_shift_"
+    private static let switchedKey = "widget_switched_at"
+
+    /// 이 위젯이 넘긴 칸 수
+    static func shift(slot: String) -> Int {
+        max(0, defaults?.integer(forKey: shiftPrefix + slot) ?? 0)
+    }
+
+    /// 한 칸 넘긴다 (다음 계정 버튼). 넘긴 직후에는 서버에 다시 묻지 않고 저장해 둔 값으로 바로 그리게 시각을 적어 둔다.
+    static func advance(slot: String) {
+        guard let defaults = defaults else { return }
+        defaults.set((shift(slot: slot) + 1) % 600, forKey: shiftPrefix + slot)
+        defaults.set(Date().timeIntervalSince1970, forKey: switchedKey)
+    }
+
+    /// 방금(3초 안에) 다음 계정 버튼을 눌렀는가
+    static var switchedJustNow: Bool {
+        guard let defaults = defaults else { return false }
+        return Date().timeIntervalSince1970 - defaults.double(forKey: switchedKey) < 3
     }
 
     /// 다음 조회에서는 저장해 둔 값을 쓰지 않고 새로 받는다 (새로고침 버튼)

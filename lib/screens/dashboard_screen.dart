@@ -790,6 +790,23 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
     final rankText = statusRankText(rank);
     final showRank = statusShowRank('$tier', rank, view);
 
+    // 챔피언스 아래 등급: 매크로가 올려 둔 대기실 캡처 그림(10경기 전적 칸·승급 점수 막대). 표식(record_key)이 바뀌면 새로 받는다.
+    final recordUrls = <String>[];
+    final recordSizes = <Size>[];
+    final recordKey = '${view?['record_key'] ?? ''}';
+    final rawSizes = view?['record_sizes'];
+    if (isOnline && !showRank && RegExp(r'^[0-9a-f]{8,32}$').hasMatch(recordKey) && rawSizes is List) {
+      for (var i = 0; i < rawSizes.length && i < 2; i++) {
+        final item = rawSizes[i];
+        if (item is! List || item.length < 2 || item[0] is! num || item[1] is! num) continue;
+        final w = (item[0] as num).toDouble(), h = (item[1] as num).toDouble();
+        if (w < 1 || h < 1) continue;
+        recordSizes.add(Size(w, h));
+        recordUrls.add('${ApiService.baseUrl}/api/user/dashboard/record_image'
+            '?username=${Uri.encodeQueryComponent('$username')}&key=$recordKey&n=${i + 1}');
+      }
+    }
+
     int wins = 0, draws = 0, losses = 0;
     final recordParts = '$recordRaw'.split('-');
     if (recordParts.length == 3) {
@@ -891,6 +908,9 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
               highestScoreTime: '$highestScoreTime',
               protection: '${account['protection_status'] ?? ''}',
               onResetHighest: _canRemoteReset(account, 'reset_highest') ? () => _confirmReset(username, 'reset_highest') : null,
+              recordUrls: recordUrls,
+              recordSizes: recordSizes,
+              recordHeaders: {if (_apiService.token != null) 'Authorization': 'Bearer ${_apiService.token}'},
             ),
             const SizedBox(height: 12),
             ...statusLiveSection(account, view, isOnline),
