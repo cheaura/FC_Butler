@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show Platform;
 import '../providers/theme_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
@@ -7,6 +8,7 @@ import '../screens/training_calc_screen.dart';
 import '../constants/positions.dart';
 import '../services/api_service.dart';
 import '../services/recent_search_store.dart';
+import '../services/widget_manager_store.dart';
 import '../services/player_meta_store.dart';
 import '../services/squad_tc_bonus.dart';
 import '../screens/match_detail_screen.dart';
@@ -52,6 +54,9 @@ class _SearchTabState extends State<SearchTab>
   bool _filteredLoading = false;
   int _visibleFiltered = 100; // 필터된 경기 목록 표시 수, 더 보기 +100씩
   List<Map<String, dynamic>> _recent = [];
+  // 홈 화면 위젯에 보일 감독으로 지정해 둔 감독 {name, mode} (2026-12-24, 없으면 null)
+  // 홈 화면 위젯에 보일 감독 목록 (최대 3명, 지정한 순서)
+  List<Map<String, String>> _widgetManagers = [];
   List<String> _clubs = [];
   String _club = '';
   int _visibleMatches = 100; // 최초 100경기 표시, 더 보기 +100씩
@@ -101,6 +106,9 @@ class _SearchTabState extends State<SearchTab>
     super.initState();
     RecentSearchStore.load().then((list) {
       if (mounted) setState(() => _recent = list);
+    });
+    WidgetManagerStore.load().then((picked) {
+      if (mounted && picked.isNotEmpty) setState(() => _widgetManagers = picked);
     });
     // 승패만 보기 체크 상태 복원 (기기 저장)
     SharedPreferences.getInstance().then((prefs) {
@@ -313,6 +321,148 @@ class _SearchTabState extends State<SearchTab>
       _isDark ? const Color(0xFF8B87A0) : const Color(0xFF6E6884);
   Color get _loseColor => PanenkaTokens.of(context).loseInk;
 
+  /// 위젯 지정 버튼을 보일지: 위젯을 쓸 수 있는 기기이고 매크로 계정이 아닐 때만.
+  /// 매크로 계정의 위젯은 매크로 상태를 보여 주므로 감독을 지정할 일이 없다.
+  bool get _showWidgetPick =>
+      WidgetManagerStore.widgetSupported &&
+      !(ApiService().isLoggedIn && ApiService().isMacroAccount);
+
+  bool _isWidgetPicked(String name, String mode) =>
+      _widgetManagers.any((e) => e['name'] == name && e['mode'] == mode);
+
+  void _showWidgetPickNote(String text) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  /// 홈 화면 위젯에 보일 감독으로 지정 · 해제 (2026-12-24, 최대 3명)
+  Future<void> _toggleWidgetManager(String name, String mode, bool picked) async {
+    try {
+      if (picked) {
+        final list = await WidgetManagerStore.remove(name, mode);
+        if (!mounted) return;
+        setState(() => _widgetManagers = list);
+        _showWidgetPickNote('위젯 표시를 해제했습니다.');
+        return;
+      }
+      final list = await WidgetManagerStore.add(name, mode);
+      if (!mounted) return;
+      if (list == null) {
+        // 이미 3명 — 무엇을 해제할지는 검색 첫 화면의 목록에서 고른다
+        _showWidgetPickNote(
+            '위젯에는 감독을 ${WidgetManagerStore.maxCount}명까지 지정할 수 있습니다. '
+            '검색어를 지우면 나오는 \'위젯에 표시 중\' 목록에서 해제한 뒤 다시 지정해 주세요.');
+        return;
+      }
+      setState(() => _widgetManagers = list);
+      // 두 명째부터는 다른 감독을 보는 방법을 함께 알려 준다 (안드로이드: 위젯 안에서 넘김, 아이폰: 위젯 편집에서 고름)
+      final how = list.length < 2
+          ? ''
+          : (Platform.isIOS
+              ? ' 위젯을 길게 눌러 \'위젯 편집\'에서 보여 줄 감독을 고를 수 있습니다.'
+              : ' 위젯을 위아래로 밀면 다른 감독이 나옵니다.');
+      _showWidgetPickNote('홈 화면 위젯에 $name 감독의 랭킹이 나옵니다.$how');
+    } catch (e) {
+      print('[SearchTab] 위젯에 보일 감독 저장 실패: $e');
+      if (mounted) _showWidgetPickNote('위젯에 보일 감독을 저장하지 못했습니다.');
+    }
+  }
+
+  /// 검색 첫 화면의 "위젯에 표시 중" 목록 — 지정한 감독을 검색하지 않고도 보고 해제할 수 있다.
+  Widget _buildWidgetPickList() {
+    final tokens = PanenkaTokens.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.baseline,
+          textBaseline: TextBaseline.alphabetic,
+          children: [
+            const Text('위젯에 표시 중',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+            const SizedBox(width: 6),
+            Text('${_widgetManagers.length}/${WidgetManagerStore.maxCount}',
+                style: TextStyle(fontSize: 13, color: _subColor)),
+          ],
+        ),
+        const SizedBox(height: 2),
+        Text('맨 위 감독이 홈 화면 위젯에 먼저 나옵니다.',
+            style: TextStyle(fontSize: 12, color: _subColor)),
+        const SizedBox(height: 4),
+        ..._widgetManagers.map((m) {
+          final name = m['name'] ?? '';
+          final mode = m['mode'] ?? 'manager';
+          return ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+            leading: SizedBox(
+              width: 38,
+              height: 38,
+              child: Icon(Icons.widgets, size: 22, color: tokens.accentInk),
+            ),
+            title: Text(name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w700)),
+            subtitle: Text(_modeLabels[mode] ?? mode,
+                style: TextStyle(fontSize: 12, color: _subColor)),
+            trailing: TextButton(
+              onPressed: () => _toggleWidgetManager(name, mode, true),
+              child: const Text('해제'),
+            ),
+            onTap: () {
+              _nameController.text = name;
+              setState(() => _mode = mode);
+              _search();
+            },
+          );
+        }),
+        const SizedBox(height: 16),
+      ],
+    );
+  }
+
+  Widget _widgetPickButton(String name, String mode) {
+    final picked = _isWidgetPicked(name, mode);
+    final tokens = PanenkaTokens.of(context);
+    final color = picked ? tokens.ink : _subColor;
+    return Semantics(
+      button: true,
+      selected: picked,
+      child: Material(
+        color: picked ? tokens.accentSoft : Colors.transparent,
+        shape: StadiumBorder(
+            side: BorderSide(
+                color: picked
+                    ? tokens.accentInk.withOpacity(0.5)
+                    : _subColor.withOpacity(0.5))),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => _toggleWidgetManager(name, mode, picked),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 36),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(picked ? Icons.widgets : Icons.widgets_outlined,
+                      size: 15, color: color),
+                  const SizedBox(width: 4),
+                  Text(picked ? '위젯에 표시 중' : '위젯에 표시',
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: color)),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _tierLogo(String? url, {double size = 44}) {
     if (url == null || url.isEmpty) {
       return Icon(Icons.shield_outlined, size: size, color: _subColor);
@@ -498,6 +648,10 @@ class _SearchTabState extends State<SearchTab>
               padding: EdgeInsets.only(top: 48),
               child: Center(child: CircularProgressIndicator()),
             ),
+          // 위젯에 보일 감독 목록은 최근 검색 위에 둔다 (지정한 감독이 있을 때만)
+          if (!_loading && _result == null && _error == null &&
+              _showWidgetPick && _widgetManagers.isNotEmpty)
+            _buildWidgetPickList(),
           if (!_loading && _result == null && _error == null)
             _buildRecentList(),
           if (!_loading && _result != null) ..._buildResult(),
@@ -661,6 +815,12 @@ class _SearchTabState extends State<SearchTab>
               ],
             ),
           ),
+          // 홈 화면 위젯에 보일 감독 지정 (매크로 계정이 아닐 때만)
+          if (_showWidgetPick) ...[
+            const SizedBox(width: 8),
+            _widgetPickButton(res['name']?.toString() ?? '',
+                res['mode']?.toString() ?? _mode),
+          ],
         ],
       ),
       const SizedBox(height: 12),

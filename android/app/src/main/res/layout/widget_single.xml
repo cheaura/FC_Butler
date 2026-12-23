@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 홈 화면 위젯: 계정이 하나일 때 (그림 한 장 + 새로고침 누르는 자리) -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <ImageView
+        android:id="@+id/widget_image"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="@string/widget_image_desc"
+        android:scaleType="fitCenter" />
+
+    <ImageView
+        android:id="@+id/widget_refresh"
+        android:layout_width="52dp"
+        android:layout_height="52dp"
+        android:layout_gravity="bottom|end"
+        android:contentDescription="@string/widget_refresh_desc" />
+</FrameLayout>

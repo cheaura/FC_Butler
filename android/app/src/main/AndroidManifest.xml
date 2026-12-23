@@ -30,6 +30,49 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- 홈 화면 위젯 (작은 · 가로 · 큰) — 2026-12-23 -->
+        <receiver
+            android:name=".widget.SmallWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_small_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_small_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.MediumWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_medium_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_medium_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.LargeWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_large_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_large_info" />
+        </receiver>
+        <!-- 넘겨 보는 위젯의 그림을 홈 화면 앱에 건네는 곳 (주소에 무작위 값이 있어야 읽힌다) -->
+        <provider
+            android:name=".widget.WidgetImageProvider"
+            android:authorities="com.panenka.app.widgetimage"
+            android:exported="true" />
+        <service
+            android:name=".widget.WidgetStackService"
+            android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

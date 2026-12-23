@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 홈 화면 위젯 고르는 화면에 보이는 이름·설명 -->
+    <string name="widget_small_label">랭킹 점수</string>
+    <string name="widget_medium_label">랭킹 현황</string>
+    <string name="widget_large_label">랭킹 현황 · 전적</string>
+    <string name="widget_small_desc">랭킹 점수와 순위를 작게 보여 줍니다.</string>
+    <string name="widget_medium_desc">랭킹 점수와 순위, 승률, 전적을 보여 줍니다. 매크로 실행 중에는 지금 경기 점수가 나옵니다.</string>
+    <string name="widget_large_desc">랭킹 점수와 전적, 구단 정보까지 보여 줍니다. 매크로 실행 중에는 경기 흐름과 최근 경기가 나옵니다.</string>
+    <string name="widget_image_desc">Panenka 위젯</string>
+    <string name="widget_refresh_desc">새로고침</string>
+</resources>

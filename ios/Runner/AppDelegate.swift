@@ -2,6 +2,7 @@ import Flutter
 import UIKit
 import UserNotifications
 import FirebaseMessaging
+import WidgetKit
 
 // Flutter 3.35+ 새 형식(FlutterImplicitEngineDelegate). 맥 빌드 도구가 자동 이관한 형식과 동일하게 맞춤 (2026-09-05).
 // 플러그인 등록과 메서드 채널 생성은 didInitializeImplicitFlutterEngine에서 한다
@@ -34,7 +35,51 @@ import FirebaseMessaging
       self, selector: #selector(clearBadge),
       name: UIApplication.didBecomeActiveNotification, object: nil)
     clearBadge()
+    // 홈·잠금 화면 위젯 (2026-12-23): 앱을 열 때와 나갈 때 로그인 토큰을 위젯에 건네고 위젯을 다시 그리게 한다
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(syncWidget),
+      name: UIApplication.didBecomeActiveNotification, object: nil)
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(syncWidget),
+      name: UIApplication.willResignActiveNotification, object: nil)
     return ok
+  }
+
+  // 위젯은 앱의 저장소를 읽지 못한다. 앱 그룹 저장소에 로그인 토큰을 복사해 두면 위젯이 그 토큰으로 서버에 묻는다.
+  // 매크로 계정이 아니면 위젯은 감독명 랭킹을 보여 준다(2026-12-24) — 그래서 계정 종류 · 아이디 ·
+  // 앱 검색 화면에서 지정한 "위젯에 보일 감독"도 함께 건넨다. 하나라도 바뀌면 위젯이 새 값을 받게 한다.
+  @objc private func syncWidget() {
+    guard let shared = UserDefaults(suiteName: "group.com.panenka9.app") else { return }
+    var changed = false
+    let token = UserDefaults.standard.string(forKey: "flutter.auth_token")
+    if shared.string(forKey: "auth_token") != token {
+      if let token = token, !token.isEmpty {
+        shared.set(token, forKey: "auth_token")
+        shared.set(false, forKey: "need_login")
+      } else {
+        shared.removeObject(forKey: "auth_token")
+      }
+      changed = true
+    }
+    // 앱 저장소의 값 이름 → 앱 그룹 저장소의 값 이름
+    let copies = [
+      ("flutter.account_type", "account_type"),
+      ("flutter.username", "username"),
+      ("flutter.widget_manager_v1", "widget_manager"),
+    ]
+    for (from, to) in copies {
+      let value = UserDefaults.standard.string(forKey: from)
+      if shared.string(forKey: to) != value {
+        if let value = value, !value.isEmpty {
+          shared.set(value, forKey: to)
+        } else {
+          shared.removeObject(forKey: to)
+        }
+        changed = true
+      }
+    }
+    if changed { shared.set(0, forKey: "fetched_stamp") }
+    WidgetCenter.shared.reloadAllTimelines()
   }
 
   // 아이콘 뱃지를 0으로. 앱 활성화(관찰자)·Dart 요청(채널 clearBadge)·구 방식 콜백 세 경로에서 호출된다.

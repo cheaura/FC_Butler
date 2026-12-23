@@ -1,0 +1,2 @@
+// 위젯 대상의 빌드 설정: 앱과 같은 버전 이름·빌드 번호(FLUTTER_BUILD_NAME / FLUTTER_BUILD_NUMBER)를 쓴다
+#include? "../Flutter/Generated.xcconfig"

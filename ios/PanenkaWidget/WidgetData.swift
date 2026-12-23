@@ -1,0 +1,527 @@
+import Foundation
+
+// 위젯이 쓰는 값 (2026-12-23)
+//   서버 상태 조회(/api/user/dashboard/status?lite=1)를 위젯이 직접 불러 와 앱 그룹 저장소에 두고,
+//   계정별 화면 값(WidgetAccount)으로 바꿔 그린다. 로그인 토큰은 앱이 앱 그룹 저장소에 넣어 준다.
+//
+// 매크로 계정이 아닐 때 (2026-12-24)
+//   매크로 상태는 매크로 계정에만 있다. 로그인하지 않았거나 앱에서 가입한 계정이면
+//   감독명 조회(/api/user/lookup/manager, 로그인 없이 됨)로 넥슨 랭킹 값을 받아 감독명 랭킹(WidgetManager)을 그린다.
+//   보여 줄 감독은 앱 검색 화면에서 지정한 감독, 지정하지 않았으면 앱에서 가입한 계정의 아이디(= 감독명)다.
+
+/// 경기 중일 때의 값
+struct WidgetMatch {
+    var phase: String
+    var clock: String
+    var minute: Double
+    var myName: String
+    var oppName: String
+    var myScore: Int
+    var oppScore: Int
+    var myGoalMinutes: [Double]
+    var oppGoalMinutes: [Double]
+}
+
+/// 직전 경기 한 줄 (예: 3 : 1 승)
+struct WidgetLastMatch {
+    var score: String
+    var result: String
+}
+
+/// 계정 하나의 화면 값
+struct WidgetAccount {
+    var name: String
+    var tierKey: String
+    var tierText: String
+    var score: String           // 쉼표가 들어간 랭킹 점수 (없으면 빈 글자)
+    var rank: String            // "2,775위" (순위가 없는 등급은 빈 글자)
+    var online: Bool
+    var running: Bool           // 지금 돌고 있는지 (점 표시)
+    var match: WidgetMatch?     // 경기 중이면 값이 있다
+    var stateTitle: String      // 경기 중이 아닐 때의 제목 (매칭 대기 중 · 일시정지 · 꺼져 있음 …)
+    var stateSub: String
+    var lastMatch: WidgetLastMatch?
+    var wins: Int
+    var draws: Int
+    var losses: Int
+    var recent: [Character]     // 최근 20경기: W D L (오래된 것부터)
+
+    var total: Int { wins + draws + losses }
+    var winRate: Int { total > 0 ? Int((Double(wins) * 100 / Double(total)).rounded()) : 0 }
+
+    /// 띠·작은 위젯에 쓰는 짧은 상태 글자
+    var shortState: String {
+        if !online { return "꺼짐" }
+        if match != nil { return "경기 중" }
+        if stateTitle == "일시정지" { return "일시정지" }
+        return running ? "실행 중" : "대기"
+    }
+
+    /// 띠에 쓰는 상태 글자 (예: 경기 중 · 후반 71분)
+    var stripLabel: String {
+        guard let match = match else { return shortState }
+        if match.phase == "승부차기" { return "경기 중 · 승부차기" }
+        if !match.phase.isEmpty { return "경기 중 · \(match.phase) \(Int(match.minute))분" }
+        if !match.clock.isEmpty { return "경기 중 · \(Int(match.minute))분" }
+        return "경기 중"
+    }
+}
+
+/// 감독명 랭킹이 어떤 상태인지
+enum ManagerState {
+    case ranked      // 랭킹 안 — 값이 다 있다
+    case out         // 랭킹 1만 위 밖 (감독은 있음)
+    case notFound    // 그런 감독명이 없음
+    case empty       // 보여 줄 감독을 아직 지정하지 않음
+    case pending     // 지정했지만 아직 값을 받지 못함
+}
+
+/// 감독명 랭킹의 화면 값 (매크로 계정이 아닐 때)
+struct WidgetManager {
+    var name: String
+    var modeLabel: String       // 감독모드 · 1vs1 · 2vs2
+    var state: ManagerState
+    var tierKey = "기타"
+    var tierText = ""
+    var score = ""              // 쉼표가 들어간 랭킹 점수
+    var rank = ""               // "3,215" ('위'는 그릴 때 붙인다)
+    var winRate = ""            // "48.8%"
+    var topPct: Double?         // 랭커 가운데 승률 상위 몇 %인지 (없으면 nil)
+    var pool = 0                // 그 비율을 낸 랭커 수
+    var wins = ""               // 시즌 전적 (쉼표가 들어간 글자)
+    var draws = ""
+    var losses = ""
+    var price = ""              // 구단 가치
+    var teamColor = ""
+    var formation = ""
+    var bestTier = ""           // 최고 등급 "슈퍼 챔피언스 · 2026-12-08"
+    var asOf = ""               // 넥슨 랭킹 기준 시각 "22시"
+    var key = ""                // 어느 감독·모드인지 ("manager|감독명") — 위젯 편집에서 고른 감독을 찾는 데 쓴다
+
+    /// 승률 숫자 (48.8% → 48.8). 읽지 못하면 nil.
+    var winRateValue: Double? {
+        Double(winRate.replacingOccurrences(of: "%", with: "").trimmingCharacters(in: .whitespaces))
+    }
+
+    /// 상위 % 글자 — 앱 검색 화면과 같은 값이 보이도록 소수 둘째 자리까지 두고 끝의 0만 뗀다 (0.85, 8.2, 44)
+    var topPctText: String {
+        guard let pct = topPct else { return "" }
+        var text = String(format: "%.2f", pct)
+        while text.hasSuffix("0") { text.removeLast() }
+        if text.hasSuffix(".") { text.removeLast() }
+        return text
+    }
+
+    /// 위젯 고르는 화면에 보이는 예시
+    static let sample = WidgetManager(
+        name: "감독명", modeLabel: "감독모드", state: .ranked, tierKey: "챔피언스", tierText: "챔피언스",
+        score: "4,215", rank: "3,215", winRate: "48.8%", topPct: 8.2, pool: 10000,
+        wins: "2,800", draws: "364", losses: "2,568", price: "354억 3,365만", teamColor: "아스널 (11명)",
+        formation: "4-1-2-3", bestTier: "슈퍼 챔피언스 · 2026-12-08", asOf: "22시")
+}
+
+/// 위젯 전체가 쓰는 값
+struct WidgetSnapshot {
+    var accounts: [WidgetAccount]
+    var fetchedAt: String       // "21:40" (받은 적이 없으면 빈 글자)
+    var needLogin: Bool
+    var managers: [WidgetManager] = []   // 값이 있으면 매크로 계정이 아니다 — 감독명 랭킹을 그린다 (지정한 순서)
+
+    /// 위젯 편집에서 고른 감독(키)을 찾는다. 고르지 않았거나 그 감독이 없으면 맨 앞 감독. 매크로 계정이면 nil.
+    func manager(picked key: String?) -> WidgetManager? {
+        if let key = key, let found = managers.first(where: { $0.key == key }) { return found }
+        return managers.first
+    }
+
+    /// 고른 계정(이름)을 찾는다. 고르지 않았거나 그 계정이 없으면 주 계정(맨 앞).
+    func account(named name: String?) -> WidgetAccount? {
+        if let name = name, let found = accounts.first(where: { $0.name == name }) { return found }
+        return accounts.first
+    }
+
+    /// 위젯 고르는 화면에 보이는 예시
+    static let sample = WidgetSnapshot(
+        accounts: [
+            WidgetAccount(
+                name: "감독명", tierKey: "챔피언스", tierText: "챔피언스", score: "2,775", rank: "4,208위",
+                online: true, running: true,
+                match: WidgetMatch(phase: "후반", clock: "71:12", minute: 71.2, myName: "감독명", oppName: "상대",
+                                   myScore: 2, oppScore: 1, myGoalMinutes: [23, 64.5], oppGoalMinutes: [41]),
+                stateTitle: "", stateSub: "", lastMatch: nil, wins: 12, draws: 3, losses: 5,
+                recent: Array("WLWDWWLWDLWWWDLWWLDW"))
+        ],
+        fetchedAt: "21:40", needLogin: false)
+}
+
+enum WidgetStore {
+    static let groupId = "group.com.panenka9.app"
+    static let tokenKey = "auth_token"          // 앱이 넣어 주는 로그인 토큰
+    private static let jsonKey = "status_json"
+    private static let timeKey = "fetched_at"
+    private static let stampKey = "fetched_stamp"
+    private static let needLoginKey = "need_login"
+    private static let accountTypeKey = "account_type"   // 앱이 넣어 주는 계정 종류 (macro / public)
+    private static let usernameKey = "username"         // 앱이 넣어 주는 아이디
+    private static let pickedKey = "widget_manager"     // 앱 검색 화면에서 지정한 "위젯에 보일 감독" [{name, mode}, …]
+    private static let managersJsonKey = "managers_json"   // 감독별 조회 값 {"모드|감독명": 응답 본문}
+    private static let managersForKey = "managers_for"     // 그 값을 받을 때의 감독 목록 (키를 줄바꿈으로 이은 글자)
+    private static let maxManagers = 3                     // 지정할 수 있는 감독 수 (앱의 WidgetManagerStore.maxCount와 같게)
+    private static let debugUrlKey = "debug_base_url"   // 시험용 빌드에서만 쓰는 다른 서버 주소
+    private static let baseUrl = "https://api.panenka9.com"
+    private static let tierKeys = ["슈퍼챔피언스", "챔피언스", "마스터", "월드클래스", "프로", "챌린저"]
+    static let modeLabels = ["manager": "감독모드", "1vs1": "1vs1", "2vs2": "2vs2"]
+    // 넥슨 등급 그림 번호(ico_rank0~20) 순서의 등급 이름 — 앱의 lib/utils/tier_names.dart와 같은 표
+    private static let tierOrder = [
+        "슈퍼 챔피언스", "챔피언스", "슈퍼 챌린지", "챌린저1", "챌린저2", "챌린저3", "마스터1", "마스터2", "마스터3",
+        "월드클래스1", "월드클래스2", "월드클래스3", "프로1", "프로2", "프로3", "세미프로1", "세미프로2", "세미프로3",
+        "유망주1", "유망주2", "유망주3",
+    ]
+
+    static var defaults: UserDefaults? { UserDefaults(suiteName: groupId) }
+
+    /// 위젯에 보여 줄 감독
+    struct Target {
+        var name: String
+        var mode: String
+        var key: String { mode + "|" + name }
+    }
+
+    /// 매크로 계정으로 로그인해 있는지. 아니면(로그인 안 함 · 앱에서 가입한 계정) 감독명 랭킹을 보여 준다.
+    static func isMacro(_ defaults: UserDefaults) -> Bool {
+        let token = defaults.string(forKey: tokenKey) ?? ""
+        return !token.isEmpty && defaults.string(forKey: accountTypeKey) != "public"
+    }
+
+    /// 보여 줄 감독들: 앱에서 지정한 감독(최대 3명, 지정한 순서), 없으면 앱에서 가입한 계정의 아이디(= 감독명). 둘 다 없으면 빈 목록.
+    static func targets(_ defaults: UserDefaults) -> [Target] {
+        var out: [Target] = []
+        if let raw = defaults.string(forKey: pickedKey), let data = raw.data(using: .utf8),
+           let decoded = try? JSONSerialization.jsonObject(with: data) {
+            // 목록([{name, mode}, …]) — 한 명만 저장하던 모양({name, mode})도 읽는다
+            let items = (decoded as? [[String: Any]]) ?? ((decoded as? [String: Any]).map { [$0] } ?? [])
+            for item in items {
+                let name = text(item["name"]).trimmingCharacters(in: .whitespaces)
+                let mode = modeLabels[text(item["mode"])] != nil ? text(item["mode"]) : "manager"
+                if name.isEmpty || out.contains(where: { $0.name == name && $0.mode == mode }) { continue }
+                out.append(Target(name: name, mode: mode))
+                if out.count >= maxManagers { break }
+            }
+        }
+        if out.isEmpty {
+            let token = defaults.string(forKey: tokenKey) ?? ""
+            let username = (defaults.string(forKey: usernameKey) ?? "").trimmingCharacters(in: .whitespaces)
+            if !token.isEmpty && !username.isEmpty { out.append(Target(name: username, mode: "manager")) }
+        }
+        return out
+    }
+
+    /// 저장해 둔 감독별 조회 값 {"모드|감독명": 응답 본문}
+    private static func savedManagers(_ defaults: UserDefaults) -> [String: String] {
+        guard let raw = defaults.string(forKey: managersJsonKey), let data = raw.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: String] else { return [:] }
+        return object
+    }
+
+    static func tierKey(_ tierText: String) -> String {
+        let clean = tierText.replacingOccurrences(of: " ", with: "")
+        return tierKeys.first(where: { clean.contains($0) }) ?? "기타"
+    }
+
+    /// 다음 조회에서는 저장해 둔 값을 쓰지 않고 새로 받는다 (새로고침 버튼)
+    static func invalidate() {
+        defaults?.set(0, forKey: stampKey)
+    }
+
+    /// 서버에서 지금 값을 받아 저장한 뒤 화면 값으로 돌려준다. 받지 못하면 저장해 둔 값을 돌려준다.
+    /// 위젯 여러 개가 한꺼번에 불러도 서버에는 한 번만 묻도록, 방금(5초 안에) 받은 값은 그대로 쓴다.
+    static func refresh() async -> WidgetSnapshot {
+        guard let defaults = defaults else { return WidgetSnapshot(accounts: [], fetchedAt: "", needLogin: true) }
+        if !isMacro(defaults) { return await refreshManager(defaults) }
+        let token = defaults.string(forKey: tokenKey) ?? ""
+        if token.isEmpty {
+            defaults.set(true, forKey: needLoginKey)
+            return load()
+        }
+        if Date().timeIntervalSince1970 - defaults.double(forKey: stampKey) < 5 { return load() }
+        var base = baseUrl
+        #if DEBUG
+        if let other = defaults.string(forKey: debugUrlKey), !other.isEmpty { base = other }
+        #endif
+        guard let url = URL(string: base + "/api/user/dashboard/status?lite=1") else { return load() }
+        var request = URLRequest(url: url, timeoutInterval: 8)
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 401 {
+                defaults.set(true, forKey: needLoginKey)
+            } else if code == 200,
+                      let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      (object["success"] as? Bool) == true {
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "ko_KR")
+                formatter.dateFormat = "HH:mm"
+                defaults.set(String(data: data, encoding: .utf8), forKey: jsonKey)
+                defaults.set(formatter.string(from: Date()), forKey: timeKey)
+                defaults.set(Date().timeIntervalSince1970, forKey: stampKey)
+                defaults.set(false, forKey: needLoginKey)
+            }
+        } catch {
+            // 연결 실패 — 예전 값과 예전 시각을 그대로 둔다
+        }
+        return load()
+    }
+
+    /// 감독명 랭킹 받기 (매크로 계정이 아닐 때). 지정한 감독이 여럿이면 한꺼번에 묻는다.
+    /// 방금(5초 안에) 같은 감독들로 받은 값은 그대로 쓴다. 받지 못한 감독은 예전 값을 그대로 두고, 지정에서 빠진 감독의 값은 버린다.
+    private static func refreshManager(_ defaults: UserDefaults) async -> WidgetSnapshot {
+        let targets = targets(defaults)
+        if targets.isEmpty { return load() }
+        let listKey = targets.map { $0.key }.joined(separator: "\n")
+        let fresh = Date().timeIntervalSince1970 - defaults.double(forKey: stampKey) < 5
+        if fresh && defaults.string(forKey: managersForKey) == listKey { return load() }
+        var base = baseUrl
+        #if DEBUG
+        if let other = defaults.string(forKey: debugUrlKey), !other.isEmpty { base = other }
+        #endif
+        let token = defaults.string(forKey: tokenKey) ?? ""
+        let server = base
+        var bodies: [String: String] = [:]
+        await withTaskGroup(of: (String, String?).self) { group in
+            for target in targets {
+                group.addTask { (target.key, await fetchOneManager(target, base: server, token: token)) }
+            }
+            for await (key, body) in group {
+                if let body = body { bodies[key] = body }
+            }
+        }
+        let old = savedManagers(defaults)
+        var merged: [String: String] = [:]
+        for target in targets {
+            if let body = bodies[target.key] ?? old[target.key] { merged[target.key] = body }
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: merged) {
+            defaults.set(String(data: data, encoding: .utf8), forKey: managersJsonKey)
+        }
+        if !bodies.isEmpty {
+            defaults.set(listKey, forKey: managersForKey)
+            defaults.set(Date().timeIntervalSince1970, forKey: stampKey)
+        }
+        return load()
+    }
+
+    /// 감독 한 명의 랭킹 응답 본문. 받지 못했으면 nil.
+    private static func fetchOneManager(_ target: Target, base: String, token: String) async -> String? {
+        guard var parts = URLComponents(string: base + "/api/user/lookup/manager") else { return nil }
+        parts.queryItems = [URLQueryItem(name: "name", value: target.name), URLQueryItem(name: "mode", value: target.mode)]
+        // 감독명에 '+'가 있으면 서버가 빈칸으로 읽으므로 따로 바꿔 준다
+        parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        guard let url = parts.url else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 9)
+        if !token.isEmpty { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            if (response as? HTTPURLResponse)?.statusCode == 200,
+               let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               (object["success"] as? Bool) == true {
+                return String(data: data, encoding: .utf8)
+            }
+        } catch {
+            // 연결 실패 — 예전 값을 그대로 둔다
+        }
+        return nil
+    }
+
+    /// 저장해 둔 값을 화면 값으로 바꾼다 (주 계정이 맨 앞)
+    static func load() -> WidgetSnapshot {
+        guard let defaults = defaults else { return WidgetSnapshot(accounts: [], fetchedAt: "", needLogin: true) }
+        if !isMacro(defaults) {
+            let saved = savedManagers(defaults)
+            var managers = targets(defaults).map { target -> WidgetManager in
+                var manager = parseManager(saved[target.key], target)
+                    ?? WidgetManager(name: target.name, modeLabel: modeLabels[target.mode] ?? "", state: .pending)
+                manager.key = target.key
+                return manager
+            }
+            // 지정한 감독이 없으면 "감독을 지정해 주세요" 한 장
+            if managers.isEmpty { managers = [WidgetManager(name: "", modeLabel: "", state: .empty)] }
+            return WidgetSnapshot(accounts: [], fetchedAt: "", needLogin: false, managers: managers)
+        }
+        let token = defaults.string(forKey: tokenKey) ?? ""
+        let needLogin = defaults.bool(forKey: needLoginKey) || token.isEmpty
+        let accounts = needLogin ? [] : parseAccounts(defaults.string(forKey: jsonKey))
+        return WidgetSnapshot(accounts: accounts, fetchedAt: defaults.string(forKey: timeKey) ?? "", needLogin: needLogin)
+    }
+
+    /// 감독명 조회 응답을 화면 값으로 바꾼다. 읽지 못하면 nil.
+    static func parseManager(_ body: String?, _ target: Target) -> WidgetManager? {
+        guard let body = body, let data = body.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        var manager = WidgetManager(name: target.name, modeLabel: modeLabels[target.mode] ?? "", state: .ranked)
+        let dateInfo = text(root["date_info"])
+        if let range = dateInfo.range(of: "\\d{1,2}시", options: .regularExpression) {
+            manager.asOf = String(Int(dateInfo[range].dropLast()) ?? 0) + "시"
+        }
+        // 최고 등급: 지금 보는 모드의 것 (2vs2는 넥슨이 주지 않는다)
+        if let best = (root["max_division"] as? [String: Any])?[target.mode] as? [String: Any] {
+            let tier = text(best["tier"])
+            let date = text(best["date"])
+            if !tier.isEmpty { manager.bestTier = date.isEmpty ? tier : tier + " · " + date }
+        }
+        if (root["found"] as? Bool) != true {
+            manager.state = (root["api_found"] as? Bool) == true ? .out : .notFound
+            return manager
+        }
+        let d = (root["data"] as? [String: Any]) ?? [:]
+        let field = { (key: String) in text(d[key]).trimmingCharacters(in: .whitespaces) }
+        // 등급 이름은 그림 번호에서 다시 구한다 (서버 글자는 옛 표 때문에 틀릴 때가 있다 — 앱과 같은 방식)
+        var tierText = field("tier") == "티어 정보 없음" ? "" : field("tier")
+        let iconFile = field("tier_icon").split(separator: "/").last.map(String.init) ?? ""
+        if let range = iconFile.range(of: "ico_rank\\d+", options: .regularExpression),
+           let index = Int(iconFile[range].dropFirst("ico_rank".count)), tierOrder.indices.contains(index) {
+            tierText = tierOrder[index]
+        }
+        let record = field("wdl").split(separator: "|").map { number(String($0)) }
+        manager.tierText = tierText
+        manager.tierKey = tierKey(tierText)
+        manager.score = number(d["score"])
+        manager.rank = number(d["rank"])
+        manager.winRate = field("win_rate")
+        manager.topPct = (d["win_rate_top_pct"] as? NSNumber)?.doubleValue
+        manager.pool = (d["win_rate_pool"] as? NSNumber)?.intValue ?? 0
+        manager.wins = record.count > 0 ? record[0] : ""
+        manager.draws = record.count > 1 ? record[1] : ""
+        manager.losses = record.count > 2 ? record[2] : ""
+        manager.price = field("price")
+        manager.teamColor = field("team_color")
+        manager.formation = field("formation")
+        return manager
+    }
+
+    static func parseAccounts(_ body: String?) -> [WidgetAccount] {
+        guard let body = body, let data = body.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = object["accounts"] as? [[String: Any]] else { return [] }
+        let parsed = list.map { (($0["is_primary"] as? Bool) ?? false, parseAccount($0)) }
+        return parsed.filter { $0.0 }.map { $0.1 } + parsed.filter { !$0.0 }.map { $0.1 }
+    }
+
+    private static func text(_ value: Any?) -> String {
+        if let s = value as? String { return s }
+        if let n = value as? NSNumber { return n.stringValue }
+        return ""
+    }
+
+    private static func number(_ value: Any?) -> String {
+        let raw = text(value).replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespaces)
+        guard let n = Double(raw) else { return "" }
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.locale = Locale(identifier: "ko_KR")
+        formatter.maximumFractionDigits = 0
+        return formatter.string(from: NSNumber(value: n.rounded())) ?? ""
+    }
+
+    private static func doubles(_ value: Any?) -> [Double] {
+        (value as? [Any])?.compactMap { ($0 as? NSNumber)?.doubleValue } ?? []
+    }
+
+    private static func minuteOf(_ clock: String) -> Double {
+        let parts = clock.split(separator: ":")
+        let minutes = Double(parts.first ?? "0") ?? 0
+        let seconds = parts.count > 1 ? (Double(parts[1]) ?? 0) : 0
+        return minutes + seconds / 60
+    }
+
+    private static func parseAccount(_ a: [String: Any]) -> WidgetAccount {
+        let name = text(a["username"])
+        var tierText = text(a["tier"])
+        if tierText == "-" { tierText = "" }
+        let online = text(a["status"]) == "online"
+        let mode = text(a["mode"])
+        let view = online ? a["live_view"] as? [String: Any] : nil
+        let ingameTime = text(a["ingame_time"])
+        let clockOk = ingameTime.range(of: "^\\d{1,3}:\\d{2}$", options: .regularExpression) != nil
+        let isPenalty = ingameTime == "승부차기중"
+
+        let record = text(a["record"]).split(separator: "-").map { Int($0) ?? 0 }
+        let wins = record.count > 0 ? record[0] : 0
+        let draws = record.count > 1 ? record[1] : 0
+        let losses = record.count > 2 ? record[2] : 0
+
+        var recent: [Character] = []
+        for raw in (a["recent_results"] as? [Any]) ?? [] {
+            let value = (raw as? [String: Any]).map { text($0["result"]) } ?? text(raw)
+            switch value {
+            case "WIN": recent.append("W")
+            case "DRAW": recent.append("D")
+            case "LOSE": recent.append("L")
+            default: break
+            }
+        }
+
+        let rankNumber = number(a["rank"])
+        let rank = rankNumber.isEmpty ? "" : rankNumber + "위"
+
+        var match: WidgetMatch?
+        var title = ""
+        var sub = ""
+        var running = online && !mode.isEmpty && mode != "stopped" && mode != "정지"
+        var lastMatch: WidgetLastMatch?
+
+        func intOf(_ key: String, _ fallback: Int) -> Int { (a[key] as? NSNumber)?.intValue ?? fallback }
+
+        if let view = view {
+            // 직전 경기 줄 (상태 판의 줄 목록에서 찾는다)
+            for row in (view["rows"] as? [[String: Any]]) ?? [] where text(row["label"]).contains("직전") && !text(row["score"]).isEmpty {
+                lastMatch = WidgetLastMatch(score: text(row["score"]), result: text(row["result"]))
+            }
+            if (view["in_match"] as? Bool) == true {
+                var phase = text(view["phase"])
+                var clock = text(view["clock"])
+                var minute = (view["minute"] as? NSNumber)?.doubleValue ?? 0
+                if isPenalty || phase == "승부차기" {
+                    phase = "승부차기"; clock = ""; minute = 120
+                } else if clockOk {
+                    clock = ingameTime; minute = minuteOf(ingameTime)
+                }
+                let myName = text(view["my_name"])
+                match = WidgetMatch(
+                    phase: phase, clock: clock, minute: minute,
+                    myName: myName.isEmpty ? name : myName, oppName: text(view["opp_name"]),
+                    myScore: intOf("ingame_my_score", (view["my_score"] as? NSNumber)?.intValue ?? 0),
+                    oppScore: intOf("ingame_opp_score", (view["opp_score"] as? NSNumber)?.intValue ?? 0),
+                    myGoalMinutes: doubles(view["my_goal_minutes"]), oppGoalMinutes: doubles(view["opp_goal_minutes"]))
+                running = true
+            } else {
+                title = text(view["title"])
+                sub = text(view["sub"])
+                running = text(view["dot"]) == "run"
+            }
+        } else if online && (clockOk || isPenalty) {
+            // 옛 매크로: 시간·점수만 온다
+            match = WidgetMatch(
+                phase: isPenalty ? "승부차기" : "", clock: isPenalty ? "" : ingameTime,
+                minute: isPenalty ? 120 : minuteOf(ingameTime), myName: name, oppName: "",
+                myScore: intOf("ingame_my_score", 0), oppScore: intOf("ingame_opp_score", 0),
+                myGoalMinutes: [], oppGoalMinutes: [])
+            running = true
+        } else if online && ingameTime == "매칭대기중" {
+            title = "매칭 대기 중"; running = true
+        }
+
+        if !online {
+            title = "꺼져 있음"
+            let ago = text(a["time_ago"])
+            sub = (!ago.isEmpty && ago != "알 수 없음") ? "마지막 활동 " + ago : ""
+            running = false
+        } else if match == nil && title.isEmpty {
+            title = running ? "실행 중" : "대기"
+        }
+
+        return WidgetAccount(
+            name: name, tierKey: tierKey(tierText), tierText: tierText, score: number(a["score"]), rank: rank,
+            online: online, running: running, match: match, stateTitle: title, stateSub: sub, lastMatch: lastMatch,
+            wins: wins, draws: draws, losses: losses, recent: Array(recent.suffix(20)))
+    }
+}
