@@ -109,6 +109,7 @@ class _PublicHomeScreenState extends State<PublicHomeScreen> {
         DashboardScreen(
           username: _apiService.username ?? '',
           apiService: _apiService,
+          isActive: _tabIndex == PublicHomeScreen.macroTabIndex, // 모니터 탭(맨 오른쪽)을 보고 있을 때만 상태를 자주 받아 온다
         ),
     ];
     final items = <PillBarItem>[

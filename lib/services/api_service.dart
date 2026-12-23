@@ -243,19 +243,16 @@ class ApiService {
   // 대시보드 상태 조회
   Future<Map<String, dynamic>> getDashboardStatus() async {
     try {
-      print('[API] getDashboardStatus 호출 - token: ${_token != null ? "있음" : "없음"}, username: $_username');
-      
       if (_token == null) {
         print('[API] 오류: 토큰이 없습니다');
         return {'success': false, 'message': '인증 토큰이 없습니다'};
       }
       
       final response = await http.get(
-        Uri.parse('$baseUrl/api/user/dashboard/status'),
+        // lite=1: 웹 화면 전용인 최근 경기 상세를 빼고 받는다(응답이 훨씬 가볍다 — 10초 주기 조회용)
+        Uri.parse('$baseUrl/api/user/dashboard/status?lite=1'),
         headers: {'Authorization': 'Bearer $_token'},
       ).timeout(const Duration(seconds: 10));
-
-      print('[API] getDashboardStatus 응답: ${response.statusCode}');
 
       if (response.statusCode == 200) {
         return json.decode(response.body);

@@ -2,7 +2,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:provider/provider.dart';
 import 'dart:async';
-import 'dart:convert';
 import 'package:fl_chart/fl_chart.dart';
 import '../services/api_service.dart';
 import '../widgets/panenka_logo.dart';
@@ -17,6 +16,7 @@ import 'analysis_tab.dart';
 import '../widgets/ranking_tab.dart';
 import '../widgets/gk_sub_stats_card.dart';
 import '../widgets/monitor_daily_tab.dart';
+import '../widgets/status_card_parts.dart';
 import '../utils/tier_names.dart';
 
 // ── 상태탭 팔레트 (2026-09-04 색상 프리셋: 기능·표현 전부 유지, 색만 역할 색으로 연결) ──
@@ -36,11 +36,14 @@ Color _ctaSolid(BuildContext context) => PanenkaTokens.of(context).accentInk; //
 class DashboardScreen extends StatefulWidget {
   final String username;
   final ApiService apiService;
+  // 이 화면(모니터 탭)이 지금 사용자에게 보이는지 — 안 보일 때는 상태를 자주 받아 오지 않는다
+  final bool isActive;
 
   const DashboardScreen({
     Key? key,
     required this.username,
     required this.apiService,
+    this.isActive = true,
   }) : super(key: key);
 
   @override
@@ -50,9 +53,18 @@ class DashboardScreen extends StatefulWidget {
 class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   final ApiService _apiService = ApiService();
   Timer? _timer;
+  // 상태 자동 갱신 주기 (2026-12-23): 상태 탭을 보고 있을 때 10초(매크로가 경기 중 10초마다 보냄), 그 밖에는 60초.
+  // 앱이 뒤로 가 있거나 모니터 탭이 안 보이면 받아 오지 않고, 다시 보일 때 바로 한 번 받아 온다.
+  static const Duration _statusFastInterval = Duration(seconds: 10);
+  static const Duration _statusSlowInterval = Duration(seconds: 60);
+  DateTime? _statusLoadedAt;      // 마지막으로 상태를 받아 오기 시작한 때
+  bool _statusLoading = false;    // 받아 오는 중(겹쳐서 보내지 않음)
+  bool _appInForeground = true;
+  DateTime? _statusErrorShownAt;  // 실패 안내를 마지막으로 띄운 때(짧은 주기에서 반복 노출 방지)
   List<Map<String, dynamic>> _accounts = [];
   bool _isLoading = true;
   bool _isInputting = false;  // 사용자 입력 중 플래그
+  final Set<String> _expandedOffline = {};  // 펼쳐 본 꺼진 계정 (상태 탭 — 꺼진 계정은 접어서 보여 준다)
   int _statisticsLoadingCount = 0;  // 통계 로딩 카운터 (3개 API 동시 로딩)
   bool get _statisticsLoading => _statisticsLoadingCount > 0;
   late TabController _tabController;
@@ -125,6 +137,7 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
     _tabController.addListener(() {
       if (_tabController.indexIsChanging) return; // 탭 전환 애니메이션 중 중복 발화 방지
       setState(() {}); // AppBar 조건부 버튼 업데이트
+      if (_tabController.index == 0) _statusTick(); // 상태 탭으로 돌아오면 묵은 값을 바로 새로 받는다
       if (_tabController.index == 1 && _selectedAccount != null && _selectedAccount!.isNotEmpty) {
         // 통계 탭: 최초 1회만 로드 (이후 스와이프로 갱신)
         if (!_statisticsLoaded && !_statisticsLoading) {
@@ -150,12 +163,25 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
     // WebSocket 연결 (알림 수신)
     _connectWebSocket();
     
-    _timer = Timer.periodic(const Duration(seconds: 60), (timer) {
-      if (!_isInputting) {  // 입력 중이 아닐 때만 새로고침
-        _loadStatus();
-        _loadSeasonInfoIfStale();  // 시즌 D-day는 1시간 주기로만 재조회
-      }
-    });
+    // 5초마다 살펴보고, 주기가 찼을 때만 받아 온다 (_statusTick)
+    _timer = Timer.periodic(const Duration(seconds: 5), (timer) => _statusTick());
+  }
+
+  @override
+  void didUpdateWidget(DashboardScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 다른 탭에 있다가 모니터 탭으로 돌아온 순간: 묵은 값이면 바로 새로 받는다
+    if (widget.isActive && !oldWidget.isActive) _statusTick();
+  }
+
+  /// 상태 자동 갱신: 주기가 찼으면 받아 온다. 화면이 안 보이거나 입력 중이면 건너뛴다.
+  void _statusTick() {
+    if (!mounted || !_appInForeground || !widget.isActive || _isInputting) return;
+    final interval = _tabController.index == 0 ? _statusFastInterval : _statusSlowInterval;
+    final last = _statusLoadedAt;
+    if (last != null && DateTime.now().difference(last) < interval) return;
+    _loadStatus();
+    _loadSeasonInfoIfStale(); // 시즌 D-day는 1시간 주기로만 재조회
   }
 
   @override
@@ -175,11 +201,14 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
       // 앱이 포그라운드로 돌아올 때 WebSocket 재연결 + 시즌 D-day 재조회
       // (백그라운드에 있는 동안 날짜가 넘어가거나 관리자가 종료일을 바꾼 경우 반영)
       print('App resumed - reconnecting WebSocket');
+      _appInForeground = true;
       _connectWebSocket();
       _loadSeasonInfo();
+      _statusTick(); // 뒤에 가 있던 동안 묵은 상태를 바로 새로 받는다
     } else if (state == AppLifecycleState.paused) {
-      // 앱이 백그라운드로 갈 때
+      // 앱이 백그라운드로 갈 때 — 상태 자동 갱신도 멈춘다
       print('App paused - WebSocket may disconnect');
+      _appInForeground = false;
     }
   }
 
@@ -488,7 +517,15 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
 
 
   Future<void> _loadStatus() async {
-    final result = await widget.apiService.getDashboardStatus();
+    if (_statusLoading) return; // 앞선 요청이 아직 안 끝났으면 겹쳐 보내지 않는다
+    _statusLoading = true;
+    _statusLoadedAt = DateTime.now();
+    final Map<String, dynamic> result;
+    try {
+      result = await widget.apiService.getDashboardStatus();
+    } finally {
+      _statusLoading = false;
+    }
     // 응답 대기 중 화면이 사라진 경우(로그아웃 직후 등) setState 금지 — iOS 오류 보고 'Null check operator' (09-05)
     if (!mounted) return;
     if (result['success']) {
@@ -501,10 +538,13 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
       setState(() {
         _isLoading = false;
       });
-      // 연결 오류는 조용히 처리 (60초 주기 자동 갱신 중 반복 노출 방지)
-      // 인증 실패 등 서버 응답 오류만 사용자에게 표시
+      // 연결 오류는 조용히 처리 (자동 갱신 중 반복 노출 방지)
+      // 인증 실패 등 서버 응답 오류만 사용자에게 표시 — 같은 안내는 1분에 한 번만
       final msg = result['message'];
-      if (mounted && msg != null && msg != '서버 연결 오류') {
+      final shownAt = _statusErrorShownAt;
+      final recentlyShown = shownAt != null && DateTime.now().difference(shownAt) < const Duration(seconds: 60);
+      if (mounted && msg != null && msg != '서버 연결 오류' && !recentlyShown) {
+        _statusErrorShownAt = DateTime.now();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('상태 로드 실패: $msg')),
         );
@@ -735,32 +775,36 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
     final highestScore = account['highest_score']?.toString() ?? '0';
     final highestScoreTime = account['highest_score_time'] ?? '';
     final timeAgo = account['time_ago'] ?? '알 수 없음';
-    
+
     final isOnline = status == 'online';
     final isRunning = isOnline && mode.isNotEmpty && mode != 'stopped' && mode != '정지';
 
-    // 인게임 상태
-    final ingameTime = account['ingame_time'] as String?;
-    final ingameMyScore = account['ingame_my_score'];
-    final ingameOppScore = account['ingame_opp_score'];
-    final isMatching = ingameTime == '매칭대기중';
-    final isPenaltyKick = ingameTime == '승부차기중';
-    final isPlaying = ingameTime != null && !isMatching && !isPenaltyKick;
+    // 꺼진 계정은 접어서 한 줄 요약만 보여 준다(누르면 펼침)
+    if (!isOnline && !_expandedOffline.contains(username)) {
+      return _buildOfflineSummaryCard(account);
+    }
 
-    // 상대방 정보 (combined 화면)
-    final opponentManagerImg = account['opponent_manager_img'] as String?;
-    final opponentScore = account['opponent_score'];
+    // 미니모드 화면 값 (새 매크로만 보냄 — 없으면 예전 값으로 그린다)
+    final view = account['live_view'] is Map ? Map<String, dynamic>.from(account['live_view'] as Map) : null;
+    // 챔피언스 아래 등급은 순위가 없어 랭킹 점수만 보인다(매크로 미니모드와 같은 규칙)
+    final rankText = statusRankText(rank);
+    final showRank = statusShowRank('$tier', rank, view);
 
-    return Card(
-      margin: const EdgeInsets.only(bottom: 16),
-      elevation: 4,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+    int wins = 0, draws = 0, losses = 0;
+    final recordParts = '$recordRaw'.split('-');
+    if (recordParts.length == 3) {
+      wins = int.tryParse(recordParts[0]) ?? 0;
+      draws = int.tryParse(recordParts[1]) ?? 0;
+      losses = int.tryParse(recordParts[2]) ?? 0;
+    }
+    final rawResults = account['recent_results'] ?? [];
+    final recentResults = (rawResults as List).map<String>((r) {
+      if (r is String) return r;
+      if (r is Map) return (r['result'] as String?) ?? '';
+      return '';
+    }).where((r) => r.isNotEmpty).toList();
+
+    final headerRow = Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Row(
@@ -773,23 +817,7 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
                     ),
                     if (isPrimary) ...[
                       const SizedBox(width: 8),
-                      // 주계정 뱃지: 보조색 토널 + 테두리 알약 (색상 프리셋)
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: PanenkaTokens.of(context).subInk.withOpacity(0.14),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                              color: PanenkaTokens.of(context).subInk.withOpacity(0.55)),
-                        ),
-                        child: Text(
-                          '주 계정',
-                          style: TextStyle(
-                              color: PanenkaTokens.of(context).subInk,
-                              fontSize: 10,
-                              fontWeight: FontWeight.w700),
-                        ),
-                      ),
+                      _buildPrimaryBadge(),
                     ],
                   ],
                 ),
@@ -834,174 +862,69 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
                   ),
                 ),
               ],
-            ),
-            const SizedBox(height: 16),
-            // 인게임 상태 배너 (경기 중 / 승부차기 중 / 매칭대기중)
-            // 상대방 감독명·점수 (combined 화면 감지 시 표시)
-            if (opponentManagerImg != null) ...[
-              Container(
-                margin: const EdgeInsets.only(bottom: 8),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-                decoration: BoxDecoration(
-                  color: Colors.grey.withOpacity(0.08),
-                  borderRadius: BorderRadius.circular(8),
-                  border: const Border(
-                    left: BorderSide(color: Color(0xFFADB5BD), width: 4),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    // 상대 정보 강조: 프리셋 강조색 (2026-09-04)
-                    Text(
-                      'vs',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: PanenkaTokens.of(context).accentInk,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Builder(
-                      builder: (_) {
-                        try {
-                          return Image.memory(
-                            base64Decode(opponentManagerImg),
-                            height: 18,
-                            fit: BoxFit.contain,
-                            filterQuality: FilterQuality.high,
-                            errorBuilder: (_, __, ___) => const SizedBox.shrink(),
-                          );
-                        } catch (_) {
-                          return const SizedBox.shrink();
-                        }
-                      },
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '${opponentScore ?? '-'}점',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: PanenkaTokens.of(context).accentInk,
-                      ),
-                    ),
-                  ],
-                ),
+            );
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 16),
+      elevation: 4,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // 펼쳐 본 꺼진 계정은 머리줄을 누르면 다시 접힌다
+            if (isOnline)
+              headerRow
+            else
+              InkWell(
+                onTap: () => setState(() => _expandedOffline.remove(username)),
+                child: headerRow,
               ),
+            const SizedBox(height: 14),
+            StatusTierSlab(
+              tier: '$tier',
+              score: statusNum(score),
+              rank: rankText,
+              showRank: showRank,
+              highestScore: statusNum(highestScore),
+              highestScoreTime: '$highestScoreTime',
+              protection: '${account['protection_status'] ?? ''}',
+              onResetHighest: _canRemoteReset(account, 'reset_highest') ? () => _confirmReset(username, 'reset_highest') : null,
+            ),
+            const SizedBox(height: 12),
+            ...statusLiveSection(account, view, isOnline),
+            StatusRecordBlock(
+              wins: wins,
+              draws: draws,
+              losses: losses,
+              goalsFor: statusInt(account['goals_for']),
+              goalsAgainst: statusInt(account['goals_against']),
+              pkWin: statusInt(account['pk_win']),
+              pkLose: statusInt(account['pk_lose']),
+              pkSubWin: statusInt(account['pk_sub_win']),
+              pkSubLose: statusInt(account['pk_sub_lose']),
+              onReset: _canRemoteReset(account, 'reset_record') ? () => _confirmReset(username, 'reset_record') : null,
+            ),
+            if (recentResults.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              StatusFormStrip(results: recentResults),
             ],
-            if (ingameTime != null) ...[
-              // 인게임 배너 색 (색상 프리셋): 경기중=강조색+경기 중 띠 배경,
-              // 승부차기=민트 토널(고정), 매칭대기=중립 회색 토널
-              Builder(builder: (context) {
-                final isDark =
-                    Theme.of(context).brightness == Brightness.dark;
-                final tokens = PanenkaTokens.of(context);
-                final bannerColor = isPlaying
-                    ? tokens.accentInk
-                    : isPenaltyKick
-                        ? (isDark
-                            ? _mintDot
-                            : const Color(0xFF0E9F6E))
-                        : _wdlDraw(context);
-                return Container(
-                  margin: const EdgeInsets.only(bottom: 12),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: isPlaying
-                        ? tokens.liveBg
-                        : bannerColor.withOpacity(0.12),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border(
-                      left: BorderSide(color: bannerColor, width: 4),
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
-                            isPlaying
-                                ? Icons.sports_soccer
-                                : isPenaltyKick
-                                    ? Icons.sports_score
-                                    : Icons.hourglass_empty,
-                            size: 16,
-                            color: bannerColor,
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            isPlaying
-                                ? '경기 중  $ingameTime'
-                                : isPenaltyKick
-                                    ? '승부차기 중'
-                                    : '매칭대기중',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w600,
-                              fontSize: 14,
-                              color: bannerColor,
-                            ),
-                          ),
-                        ],
-                      ),
-                      if (isPlaying)
-                        Text(
-                          '${ingameMyScore ?? '-'} : ${ingameOppScore ?? '-'}',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            fontSize: 16,
-                            letterSpacing: 2,
-                            color: bannerColor,
-                          ),
-                        ),
-                    ],
-                  ),
-                );
-              }),
-            ],
-            GridView.count(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              crossAxisCount: 2,
-              childAspectRatio: 3,
-              mainAxisSpacing: 8,
-              crossAxisSpacing: 8,
+            const SizedBox(height: 12),
+            Row(
               children: [
-                _buildInfoItem(Icons.gamepad, '모드', mode.isEmpty ? '-' : mode),
-                _buildInfoItem(Icons.emoji_events, '티어', tier),
-                _buildInfoItem(Icons.star, '점수', _formatNumber(score)),
-                _buildInfoItem(Icons.leaderboard, '순위', _formatNumber(rank)),
-                _buildInfoItem(Icons.monetization_on, 'FC', '${_formatNumber(fcTotal)} FC',
-                    onReset: _canRemoteReset(account, 'reset_fc') ? () => _confirmReset(username, 'reset_fc') : null),
-                _buildInfoItem(Icons.workspace_premium, '최고점수', _formatNumber(highestScore), subtitle: highestScoreTime.isNotEmpty ? highestScoreTime : null,
-                    onReset: _canRemoteReset(account, 'reset_highest') ? () => _confirmReset(username, 'reset_highest') : null),
-                if (account['protection_status'] != null && account['protection_status'].toString().isNotEmpty)
-                  _buildInfoItem(
-                    account['protection_status'] == '보호날' ? Icons.shield : Icons.warning,
-                    '보호상태',
-                    account['protection_status'],
+                Expanded(child: StatusTile(label: '모드', value: mode.isEmpty ? '-' : mode)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: StatusTile(
+                    label: 'FC',
+                    value: _formatNumber(fcTotal),
+                    unit: 'FC',
+                    onReset: _canRemoteReset(account, 'reset_fc') ? () => _confirmReset(username, 'reset_fc') : null,
                   ),
+                ),
               ],
             ),
-            // 전적 9칸 표기 (승/무/패 | 승률·무제외 | 득/실 | 승차 승·패) — 전체 폭, ⟳는 매크로와 같은 자리(우상단)
-            const SizedBox(height: 8),
-            _buildRecordColumns(recordRaw, account,
-                onReset: _canRemoteReset(account, 'reset_record') ? () => _confirmReset(username, 'reset_record') : null),
-            // 최근 경기 승무패 도트 (20경기, 스와이프+기본버튼)
-            Builder(builder: (context) {
-              final rawResults = account['recent_results'] ?? [];
-              final recentResults = (rawResults as List).map<String>((r) {
-                if (r is String) return r;
-                if (r is Map) return (r['result'] as String?) ?? '';
-                return '';
-              }).where((r) => r.isNotEmpty).toList();
-              if (recentResults.isEmpty) return const SizedBox.shrink();
-              return Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: _RecentGamesDots(results: recentResults),
-              );
-            }),
             const Divider(height: 24),
             _buildControlSection(username, isOnline, isRunning, mode,
                 account['control_state'] is Map<String, dynamic>
@@ -1021,6 +944,40 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
           ],
         ),
       ),
+    );
+  }
+
+  /// 주 계정 표시: 보조색 토널 + 테두리 알약 (색상 프리셋)
+  Widget _buildPrimaryBadge() {
+    return     Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: PanenkaTokens.of(context).subInk.withOpacity(0.14),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+            color: PanenkaTokens.of(context).subInk.withOpacity(0.55)),
+      ),
+      child: Text(
+        '주 계정',
+        style: TextStyle(
+            color: PanenkaTokens.of(context).subInk,
+            fontSize: 10,
+            fontWeight: FontWeight.w700),
+      ),
+    );
+  }
+
+  /// 꺼진 계정 요약 카드 — 이름·등급·점수·순위·마지막 활동만. 누르면 전체 카드로 펼친다.
+  Widget _buildOfflineSummaryCard(Map<String, dynamic> account) {
+    final username = '${account['username'] ?? ''}';
+    return StatusOfflineCard(
+      username: username,
+      badge: account['is_primary'] == true ? _buildPrimaryBadge() : null,
+      tier: '${account['tier'] ?? '-'}',
+      score: statusNum(account['score']),
+      rank: statusRankText(account['rank']),
+      timeAgo: '${account['time_ago'] ?? ''}',
+      onTap: () => setState(() => _expandedOffline.add(username)),
     );
   }
 
@@ -1096,190 +1053,6 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
       child: has ? chip : Opacity(opacity: 0.55, child: chip),
     );
   }
-
-  Widget _buildInfoItem(IconData icon, String label, String value, {String? subtitle, VoidCallback? onReset}) {
-    return Row(
-      children: [
-        Icon(icon, size: 16, color: PanenkaTokens.of(context).subInk),
-        const SizedBox(width: 4),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                label,
-                style: TextStyle(fontSize: 10, color: Colors.grey[600]),
-              ),
-              Text(
-                value,
-                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
-                overflow: TextOverflow.ellipsis,
-              ),
-              if (subtitle != null && subtitle.isNotEmpty)
-                Text(
-                  subtitle,
-                  style: TextStyle(fontSize: 9, color: Colors.grey[500]),
-                  overflow: TextOverflow.ellipsis,
-                ),
-            ],
-          ),
-        ),
-        // 원격 리셋 ⟳ (매크로 화면과 같은 자리 — 항목 오른쪽 위, 2026-10-08)
-        if (onReset != null)
-          _resetIconButton(onReset),
-      ],
-    );
-  }
-
-  /// 작은 ⟳ 아이콘 버튼 (전적 상자·FC·최고점수 공용)
-  Widget _resetIconButton(VoidCallback onTap) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Padding(
-        padding: const EdgeInsets.all(4),
-        child: Icon(Icons.refresh, size: 15, color: Colors.grey[500]),
-      ),
-    );
-  }
-
-  /// 전적 9칸 표기 — 승/무/패(고유색) | 승률/무제외 | 득/실 | 승차 승·패 (recordRaw: "W-D-L")
-  /// 득실·승차는 account.goals_for/goals_against/pk_win/pk_lose (전적과 같은 묶음, 2026-10-08)
-  /// 승차 묶음은 "승차" 머리글을 위에 얹고 아래에 승·패 두 칸 (대시보드 W-T와 동일)
-  Widget _buildRecordColumns(String recordRaw, Map<String, dynamic> account, {VoidCallback? onReset}) {
-    int wins = 0, draws = 0, losses = 0;
-    final int goalsFor = int.tryParse('${account['goals_for'] ?? 0}') ?? 0;
-    final int goalsAgainst = int.tryParse('${account['goals_against'] ?? 0}') ?? 0;
-    final int pkWin = int.tryParse('${account['pk_win'] ?? 0}') ?? 0;
-    final int pkLose = int.tryParse('${account['pk_lose'] ?? 0}') ?? 0;
-    try {
-      final parts = recordRaw.split('-');
-      if (parts.length == 3) {
-        wins = int.parse(parts[0]);
-        draws = int.parse(parts[1]);
-        losses = int.parse(parts[2]);
-      }
-    } catch (e) {
-      // 파싱 실패 시 0-0-0으로 표기
-    }
-    final total = wins + draws + losses;
-    final rateAll = total > 0 ? (wins / total * 100).toStringAsFixed(1) : '0.0';
-    final woTotal = wins + losses;
-    final rateWo = woTotal > 0 ? (wins / woTotal * 100).toStringAsFixed(1) : '0.0';
-
-    // A안 색: 승=퍼플·무=퍼플그레이·패=로즈, 박스 배경은 테마 연동
-    // (다크모드 밝은 회색 #F6F7F9 고정 해제 — 2026-08-19)
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final winColor = _wdlWin(context);
-    final drawColor = _wdlDraw(context);
-    final loseColor = _wdlLose(context);
-
-    // 득/실 색(파랑/주황)은 프리셋과 무관하게 고정 — 승/패 색과 겹치지 않게
-    final goalForColor = isDark ? const Color(0xFF7FB2F0) : const Color(0xFF2F6FB0);
-    final goalAgainstColor = isDark ? const Color(0xFFE8A46F) : const Color(0xFFB3612F);
-
-    // 9칸이라 글자 한 단계 축소 (A-A3): 라벨 9.5 · 숫자 13.5 · 승률 11.5
-    // 2026-11-09 정렬 수정: 종전엔 칸마다 FittedBox(scaleDown)가 4자리 숫자만 가로·세로 함께 줄여
-    // 그 칸 숫자 줄이 낮아지고(바닥 정렬이라 라벨까지 내려감) 옆 칸과 위아래가 어긋났음(실측 3.4px).
-    //  → ① 숫자 글자 크기는 줄 전체에 같은 값(어느 칸이든 4자리 이상이면 한 단계 축소)
-    //    ② 숫자는 고정 높이 상자(valueBoxH) 안에 두어 축소 여부와 무관하게 라벨 줄 높이를 맞춤
-    final int maxDigits = [wins, draws, losses, goalsFor, goalsAgainst]
-        .map((v) => '$v'.length)
-        .fold(0, (a, b) => a > b ? a : b);
-    final double countSize = maxDigits >= 4 ? 11.5 : 13.5;
-    final double pkSize = maxDigits >= 4 ? 11.0 : 12.5;
-    const double valueBoxH = 17.0;
-
-    Widget fitNum(String text, TextStyle style) => SizedBox(
-      height: valueBoxH,
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        child: Text(text, style: style, maxLines: 1, softWrap: false),
-      ),
-    );
-
-    Widget countCol(String label, int value, Color color, {int flex = 1, double? valueSize}) => Expanded(
-      flex: flex,
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.end,
-        children: [
-          Text(label, style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.bold, color: color)),
-          fitNum('$value', TextStyle(fontSize: valueSize ?? countSize, fontWeight: FontWeight.bold, color: color)),
-        ],
-      ),
-    );
-
-    Widget rateCol(String label, String value) => Expanded(
-      flex: 4,
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.end,
-        children: [
-          Text(label, style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w600, color: Colors.grey[isDark ? 500 : 600])),
-          fitNum(value, TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: isDark ? Colors.white : Colors.grey[850])),
-        ],
-      ),
-    );
-
-    Widget sep() => Container(width: 1, height: 28,
-        color: isDark ? Colors.white12 : const Color(0xFFDDE1E6));
-
-    // 승차 묶음: "승차" 머리글 + 승·패 두 칸 (세 줄이라 승·패 칸 숫자는 12.5)
-    Widget pkGroup() => Expanded(
-      flex: 6,
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.end,
-        children: [
-          Text('승차', style: TextStyle(fontSize: 8, fontWeight: FontWeight.bold, color: Colors.grey[isDark ? 500 : 600], height: 1.0)),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              countCol('승', pkWin, winColor, flex: 1, valueSize: pkSize),
-              countCol('패', pkLose, loseColor, flex: 1, valueSize: pkSize),
-            ],
-          ),
-        ],
-      ),
-    );
-
-    final box = Container(
-      padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
-      decoration: BoxDecoration(
-        color: isDark
-            ? Colors.white.withOpacity(0.05)
-            : const Color(0xFFF6F7F9),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        // 승차 묶음(3줄)이 다른 칸(2줄)보다 높으므로 아래 정렬로 숫자 줄 바닥을 맞춤
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          countCol('승', wins, winColor, flex: 3),
-          countCol('무', draws, drawColor, flex: 3),
-          countCol('패', losses, loseColor, flex: 3),
-          sep(),
-          rateCol('승률', '$rateAll%'),
-          rateCol('무제외', '$rateWo%'),
-          sep(),
-          countCol('득', goalsFor, goalForColor, flex: 3),
-          countCol('실', goalsAgainst, goalAgainstColor, flex: 3),
-          sep(),
-          pkGroup(),
-        ],
-      ),
-    );
-
-    if (onReset == null) return box;
-    // ⟳는 매크로 화면과 같은 자리(상자 오른쪽 위)
-    return Stack(
-      children: [
-        box,
-        Positioned(top: 0, right: 0, child: _resetIconButton(onReset)),
-      ],
-    );
-  }
-
-  // _buildRecentGamesDots는 _RecentGamesDots StatefulWidget으로 대체됨
 
   // ── 예약 정지 (경기 수 / 시각 지정) — 2026-07-18 원격 제어 확장 ──
   Widget _buildReserveStopTile(String username, Map<String, dynamic> cs) {
@@ -3881,210 +3654,6 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
 }
 
 /// 최근 경기 도트 위젯 — 자유 스크롤, 보이는 20개 기준 승무패 집계
-class _RecentGamesDots extends StatefulWidget {
-  final List<String> results;
-  const _RecentGamesDots({required this.results});
-
-  @override
-  State<_RecentGamesDots> createState() => _RecentGamesDotsState();
-}
-
-class _RecentGamesDotsState extends State<_RecentGamesDots> {
-  final ScrollController _scrollController = ScrollController();
-  int _leftIndex = 0;   // 현재 보이는 가장 왼쪽 도트의 인덱스 (0=가장 오래된)
-  double _dotWidth = 14.0;
-  bool _scrollInitialized = false;
-  static const int _visibleCount = 20;
-
-  @override
-  void initState() {
-    super.initState();
-    // 최신 20개가 먼저 보이도록 초기 위치 설정
-    final total = widget.results.length;
-    _leftIndex = (total - _visibleCount).clamp(0, total);
-    _scrollController.addListener(_onScroll);
-  }
-
-  void _onScroll() {
-    if (!_scrollController.hasClients || _dotWidth <= 0) return;
-    final total = widget.results.length;
-    final maxLeft = (total - _visibleCount).clamp(0, total);
-    final newLeft = (_scrollController.offset / _dotWidth).round().clamp(0, maxLeft);
-    if (newLeft != _leftIndex) {
-      setState(() => _leftIndex = newLeft);
-    }
-  }
-
-  @override
-  void dispose() {
-    _scrollController.removeListener(_onScroll);
-    _scrollController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final total = widget.results.length;
-    if (total == 0) return const SizedBox.shrink();
-
-    final end = (_leftIndex + _visibleCount).clamp(0, total);
-    final visibleDots = widget.results.sublist(_leftIndex, end);
-    final wins   = visibleDots.where((r) => r == 'WIN').length;
-    final draws  = visibleDots.where((r) => r == 'DRAW').length;
-    final losses = visibleDots.where((r) => r == 'LOSE').length;
-    // 최신 기준 번호: 가장 오른쪽 도트가 1번째(최신)
-    final rangeEnd   = total - _leftIndex;
-    final rangeStart = (rangeEnd - visibleDots.length + 1).clamp(1, total);
-    final canLeft  = _leftIndex > 0;
-    final canRight = _leftIndex < total - _visibleCount;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Text('◀',
-              style: TextStyle(
-                fontSize: 11,
-                color: canLeft ? Colors.grey[500] : Colors.grey[300],
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(width: 4),
-            Expanded(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  _dotWidth = constraints.maxWidth / _visibleCount;
-                  // 첫 렌더링 시 최신 위치로 스크롤 이동
-                  if (!_scrollInitialized && total > _visibleCount) {
-                    _scrollInitialized = true;
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      if (_scrollController.hasClients) {
-                        _scrollController.jumpTo(
-                          (_leftIndex * _dotWidth).clamp(
-                            0.0, _scrollController.position.maxScrollExtent,
-                          ),
-                        );
-                      }
-                    });
-                  }
-                  return SizedBox(
-                    height: 22,
-                    child: NotificationListener<ScrollEndNotification>(
-                      // 스크롤 끝나면 도트 경계에 스냅
-                      onNotification: (_) {
-                        if (_scrollController.hasClients) {
-                          final snapped = (_leftIndex * _dotWidth).clamp(
-                            0.0, _scrollController.position.maxScrollExtent,
-                          );
-                          if ((_scrollController.offset - snapped).abs() > 0.5) {
-                            _scrollController.animateTo(
-                              snapped,
-                              duration: const Duration(milliseconds: 80),
-                              curve: Curves.easeOut,
-                            );
-                          }
-                        }
-                        return false;
-                      },
-                      child: ListView.builder(
-                        controller: _scrollController,
-                        scrollDirection: Axis.horizontal,
-                        itemCount: total,
-                        itemExtent: _dotWidth,
-                        physics: const BouncingScrollPhysics(),
-                        itemBuilder: (context, index) {
-                          final r = widget.results[index];
-                          // 인게임 스타일 사각 타일 — 색상 프리셋 (승 승리색 / 무 중립 회색 / 패 패배색)
-                          final tokens = PanenkaTokens.of(context);
-                          final bg = r == 'WIN'
-                              ? tokens.win
-                              : r == 'DRAW'
-                                  ? const Color(0xFF8B87A0)
-                                  : tokens.lose;
-                          final fg = r == 'WIN' ? tokens.onWin : Colors.white;
-                          final ch = r == 'WIN' ? '승' : r == 'DRAW' ? '무' : '패';
-                          return Center(
-                            child: Container(
-                              width: (_dotWidth - 2).clamp(8.0, 16.0),
-                              height: 19,
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                color: bg,
-                                borderRadius: BorderRadius.circular(2),
-                              ),
-                              child: Text(
-                                ch,
-                                style: TextStyle(
-                                  color: fg,
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-            const SizedBox(width: 4),
-            Text('▶',
-              style: TextStyle(
-                fontSize: 11,
-                color: canRight ? Colors.grey[500] : Colors.grey[300],
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Text(
-              '최근 $rangeStart~$rangeEnd번째',
-              style: TextStyle(fontSize: 11, color: Colors.grey[500]),
-            ),
-            const SizedBox(width: 8),
-            // 색상 프리셋 (승 승리색 / 무 중립 회색 / 패 패배색)
-            _badge('승 $wins', PanenkaTokens.of(context).win,
-                PanenkaTokens.of(context).onWin),
-            const SizedBox(width: 4),
-            _badge('무 $draws', const Color(0xFF8B87A0), Colors.white),
-            const SizedBox(width: 4),
-            _badge('패 $losses', PanenkaTokens.of(context).lose, Colors.white),
-          ],
-        ),
-      ],
-    );
-  }
-
-  Widget _badge(String text, Color bg, Color fg) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Text(
-        text,
-        style: TextStyle(
-          fontSize: 12,
-          color: fg,
-          fontWeight: FontWeight.bold,
-        ),
-      ),
-    );
-  }
-}
-
-
-
-
-
 /// 시간대별 승률 히트맵의 '최저 시간' 점선 테두리 페인터 (웹 stroke-dasharray 대응)
 class _HwDashedRectPainter extends CustomPainter {
   final Color color;
