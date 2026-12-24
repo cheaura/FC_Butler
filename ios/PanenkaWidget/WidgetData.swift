@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 // 위젯이 쓰는 값 (2026-12-23)
 //   서버 상태 조회(/api/user/dashboard/status?lite=1)를 위젯이 직접 불러 와 앱 그룹 저장소에 두고,
@@ -45,6 +46,8 @@ struct WidgetAccount {
     var draws: Int
     var losses: Int
     var recent: [Character]     // 최근 20경기: W D L (오래된 것부터)
+    var tierLogo = ""           // 등급 로고 그림 주소 (없으면 빈 글자 — 글자만 그린다)
+    var crest = ""              // 팀컬러 그림 주소 (넥슨 랭킹 1만 위 안일 때만 있다)
 
     var total: Int { wins + draws + losses }
     var winRate: Int { total > 0 ? Int((Double(wins) * 100 / Double(total)).rounded()) : 0 }
@@ -96,6 +99,8 @@ struct WidgetManager {
     var formation = ""
     var bestTier = ""           // 최고 등급 "슈퍼 챔피언스 · 2026-12-08"
     var asOf = ""               // 넥슨 랭킹 기준 시각 "22시"
+    var tierLogo = ""           // 등급 로고 그림 주소
+    var crest = ""              // 팀컬러 그림 주소 (랭킹 1만 위 안일 때만 있다)
     var key = ""                // 어느 감독·모드인지 ("manager|감독명") — 위젯 편집에서 고른 감독을 찾는 데 쓴다
 
     /// 승률 숫자 (48.8% → 48.8). 읽지 못하면 nil.
@@ -129,6 +134,11 @@ struct WidgetSnapshot {
     /// 새로고침을 누른 직후 잠깐 보이는 안내: "21:40:07 확인" 또는 "받지 못했습니다" (평소에는 빈 글자 — 받은 시각을 그린다)
     var note: String = ""
     var noteShort: String = ""           // 작은 위젯용 짧은 글자: "21:40:07" 또는 "받지 못함"
+
+    /// 이 화면 값이 쓰는 그림 주소들 (등급 로고 · 팀컬러 그림)
+    var pictureAddresses: [String] {
+        (accounts.flatMap { [$0.tierLogo, $0.crest] } + managers.flatMap { [$0.tierLogo, $0.crest] }).filter { !$0.isEmpty }
+    }
 
     /// 위젯 편집에서 고른 감독(키)을 찾는다. 고르지 않았거나 그 감독이 없으면 맨 앞 감독. 매크로 계정이면 nil.
     func manager(picked key: String?) -> WidgetManager? {
@@ -170,6 +180,64 @@ struct WidgetSnapshot {
         fetchedAt: "21:40", needLogin: false)
 }
 
+/// 위젯에 그리는 그림(등급 로고 · 팀컬러 그림) 보관함 (2026-12-24).
+/// 위젯 화면은 그리는 순간에 그림을 내려받을 수 없어서, 값을 받을 때 미리 내려받아 파일로 두고 그릴 때는 파일만 읽는다.
+enum WidgetImages {
+    private static var folder: URL? {
+        let base = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: WidgetStore.groupId)
+            ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+        guard let dir = base?.appendingPathComponent("widget_images", isDirectory: true) else { return nil }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// 그림 주소 → 보관 파일 (주소의 글자·숫자만 남겨 파일 이름으로 쓴다)
+    private static func file(_ address: String) -> URL? {
+        guard !address.isEmpty, let dir = folder else { return nil }
+        let name = address.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? String($0) : "_" }.joined()
+        return dir.appendingPathComponent(String(name.suffix(120)))
+    }
+
+    /// "//…" · "http://…" 꼴 주소를 https 주소로 맞춘다
+    static func secure(_ address: String) -> String {
+        if address.hasPrefix("//") { return "https:" + address }
+        if address.hasPrefix("http://") { return "https://" + address.dropFirst("http://".count) }
+        return address
+    }
+
+    /// 보관해 둔 그림. 아직 내려받지 못했으면 nil — 그 자리는 그림 없이 그린다.
+    static func image(_ address: String) -> UIImage? {
+        guard let path = file(address)?.path, FileManager.default.fileExists(atPath: path) else { return nil }
+        return UIImage(contentsOfFile: path)
+    }
+
+    static func save(_ data: Data, for address: String) {
+        guard let target = file(address) else { return }
+        try? data.write(to: target, options: .atomic)
+    }
+
+    /// 아직 없는 그림만 내려받아 둔다. 받지 못한 그림은 다음 조회 때 다시 받는다.
+    static func fetch(_ addresses: [String]) async {
+        let missing = Set(addresses).filter { address in
+            guard let path = file(address)?.path else { return false }
+            return !FileManager.default.fileExists(atPath: path)
+        }
+        if missing.isEmpty { return }
+        await withTaskGroup(of: Void.self) { group in
+            for address in missing {
+                group.addTask {
+                    guard let url = URL(string: address), url.scheme == "https" else { return }
+                    let request = URLRequest(url: url, timeoutInterval: 6)
+                    guard let (data, response) = try? await URLSession.shared.data(for: request),
+                          (response as? HTTPURLResponse)?.statusCode == 200,
+                          data.count < 400_000, UIImage(data: data) != nil else { return }
+                    save(data, for: address)
+                }
+            }
+        }
+    }
+}
+
 enum WidgetStore {
     static let groupId = "group.com.panenka9.app"
     static let tokenKey = "auth_token"          // 앱이 넣어 주는 로그인 토큰
@@ -187,6 +255,7 @@ enum WidgetStore {
     private static let managersJsonKey = "managers_json"   // 감독별 조회 값 {"모드|감독명": 응답 본문}
     private static let managersForKey = "managers_for"     // 그 값을 받을 때의 감독 목록 (키를 줄바꿈으로 이은 글자)
     private static let maxManagers = 3                     // 지정할 수 있는 감독 수 (앱의 WidgetManagerStore.maxCount와 같게)
+    private static let crestsKey = "crests_json"           // 매크로 계정의 팀컬러 그림 주소 {"감독명": {"url": 주소, "until": 다시 물어볼 때}}
     private static let debugUrlKey = "debug_base_url"   // 시험용 빌드에서만 쓰는 다른 서버 주소
     private static let baseUrl = "https://api.panenka9.com"
     private static let tierKeys = ["슈퍼챔피언스", "챔피언스", "마스터", "월드클래스", "프로", "챌린저"]
@@ -241,6 +310,50 @@ enum WidgetStore {
         guard let raw = defaults.string(forKey: managersJsonKey), let data = raw.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: String] else { return [:] }
         return object
+    }
+
+    /// 등급 이름 → 넥슨 등급 로고 주소. 감독모드용은 'MANAGER' 띠가 있는 그림, 1vs1·2vs2용은 띠가 없는 그림(앱 전적 목록과 같은 규칙).
+    /// 표에 없는 이름(배치 경기 등)은 빈 글자.
+    static func tierLogoAddress(_ tierText: String, managerBand: Bool) -> String {
+        let clean = shortTier(tierText).replacingOccurrences(of: " ", with: "")
+        guard !clean.isEmpty,
+              let index = tierOrder.firstIndex(where: { $0.replacingOccurrences(of: " ", with: "") == clean }) else { return "" }
+        return "https://ssl.nexon.com/s2/game/fo4/obt/rank/large/update_2026/ico_rank\(index)\(managerBand ? "_m" : "").png"
+    }
+
+    /// 저장해 둔 매크로 계정의 팀컬러 그림 주소 {"감독명": (주소, 다시 물어볼 때)}
+    private static func savedCrests(_ defaults: UserDefaults) -> [String: (url: String, until: Double)] {
+        guard let raw = defaults.string(forKey: crestsKey), let data = raw.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] else { return [:] }
+        return object.mapValues { (text($0["url"]), ($0["until"] as? NSNumber)?.doubleValue ?? 0) }
+    }
+
+    /// 매크로 계정의 팀컬러 그림 주소를 감독명 조회로 알아 둔다 (상태 응답에는 없다 — 매크로 미니모드와 같은 방법).
+    /// 조회 한 번마다 서버가 넥슨 랭킹을 읽으므로 6시간에 한 번만 묻고, 받지 못했으면 30분 뒤에 다시 묻는다.
+    private static func refreshCrests(_ defaults: UserDefaults, names: [String], base: String, token: String) async {
+        var saved = savedCrests(defaults).filter { names.contains($0.key) }
+        let now = Date().timeIntervalSince1970
+        let due = Array(names.filter { !$0.isEmpty && (saved[$0]?.until ?? 0) < now }.prefix(4))
+        if due.isEmpty { return }
+        await withTaskGroup(of: (String, String?).self) { group in
+            for name in due {
+                group.addTask { (name, await fetchOneManager(Target(name: name, mode: "manager"), base: base, token: token)) }
+            }
+            for await (name, body) in group {
+                if let body = body, let data = body.data(using: .utf8),
+                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    // 랭킹 1만 위 밖이면 그림 주소가 없다 → 빈 글자로 적어 둔다
+                    let address = WidgetImages.secure(text((root["data"] as? [String: Any])?["team_color_img"]))
+                    saved[name] = (address, now + 6 * 3600)
+                } else {
+                    saved[name] = (saved[name]?.url ?? "", now + 1800)
+                }
+            }
+        }
+        let object = saved.mapValues { ["url": $0.url, "until": $0.until] as [String: Any] }
+        if let data = try? JSONSerialization.data(withJSONObject: object) {
+            defaults.set(String(data: data, encoding: .utf8), forKey: crestsKey)
+        }
     }
 
     static func tierKey(_ tierText: String) -> String {
@@ -345,7 +458,13 @@ enum WidgetStore {
         }
         // 오래 기다리다 받지 못한 경우에도 곧바로 다시 묻지 않도록, 끝난 때를 다시 적는다
         defaults.set(Date().timeIntervalSince1970, forKey: triedKey)
-        return load()
+        if !defaults.bool(forKey: needLoginKey) {
+            let names = parseAccounts(defaults.string(forKey: jsonKey)).map { $0.name }
+            await refreshCrests(defaults, names: names, base: base, token: token)
+        }
+        let snap = load()
+        await WidgetImages.fetch(snap.pictureAddresses)
+        return snap
     }
 
     /// 감독명 랭킹 받기 (매크로 계정이 아닐 때). 지정한 감독이 여럿이면 한꺼번에 묻는다.
@@ -383,7 +502,9 @@ enum WidgetStore {
             defaults.set(listKey, forKey: managersForKey)
             defaults.set(Date().timeIntervalSince1970, forKey: stampKey)
         }
-        return load()
+        let snap = load()
+        await WidgetImages.fetch(snap.pictureAddresses)
+        return snap
     }
 
     /// 감독 한 명의 랭킹 응답 본문. 받지 못했으면 nil.
@@ -470,6 +591,8 @@ enum WidgetStore {
         manager.losses = record.count > 2 ? record[2] : ""
         manager.price = field("price")
         manager.teamColor = field("team_color")
+        manager.tierLogo = tierLogoAddress(tierText, managerBand: target.mode == "manager")
+        manager.crest = WidgetImages.secure(field("team_color_img"))
         manager.formation = field("formation")
         return manager
     }
@@ -478,7 +601,13 @@ enum WidgetStore {
         guard let body = body, let data = body.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let list = object["accounts"] as? [[String: Any]] else { return [] }
-        let parsed = list.map { (($0["is_primary"] as? Bool) ?? false, parseAccount($0)) }
+        let crests = defaults.map(savedCrests) ?? [:]
+        let parsed = list.map { item -> (Bool, WidgetAccount) in
+            var account = parseAccount(item)
+            account.tierLogo = tierLogoAddress(account.tierText, managerBand: true)   // 매크로는 감독모드
+            account.crest = crests[account.name]?.url ?? ""
+            return ((item["is_primary"] as? Bool) ?? false, account)
+        }
         return parsed.filter { $0.0 }.map { $0.1 } + parsed.filter { !$0.0 }.map { $0.1 }
     }
 

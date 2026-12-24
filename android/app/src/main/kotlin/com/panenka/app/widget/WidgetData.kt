@@ -1,9 +1,12 @@
 package com.panenka.app.widget
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -56,6 +59,8 @@ data class WidgetAccount(
     val draws: Int,
     val losses: Int,
     val recent: List<Char>,     // 최근 20경기: 'W' 'D' 'L' (오래된 것부터)
+    val tierLogo: String = "",  // 등급 로고 그림 주소 (없으면 빈 글자 — 글자만 그린다)
+    val crest: String = "",     // 팀컬러 그림 주소 (넥슨 랭킹 1만 위 안일 때만 있다)
 ) {
     val total: Int get() = wins + draws + losses
     val winRate: Int get() = if (total > 0) Math.round(wins * 100f / total) else 0
@@ -100,6 +105,8 @@ data class WidgetManager(
     val formation: String = "",
     val bestTier: String = "",  // 최고 등급 "슈퍼 챔피언스 · 2026-12-08"
     val asOf: String = "",      // 넥슨 랭킹 기준 시각 "22시"
+    val tierLogo: String = "",  // 등급 로고 그림 주소
+    val crest: String = "",     // 팀컬러 그림 주소 (랭킹 1만 위 안일 때만 있다)
 )
 
 /** 위젯 전체가 쓰는 값 */
@@ -112,6 +119,81 @@ data class WidgetSnapshot(
 ) {
     /** 맨 앞 감독 (매크로 계정이면 null) */
     val manager: WidgetManager? get() = managers.firstOrNull()
+
+    /** 이 화면 값이 쓰는 그림 주소들 (등급 로고 · 팀컬러 그림) */
+    val pictureAddresses: List<String>
+        get() = (accounts.flatMap { listOf(it.tierLogo, it.crest) } + managers.flatMap { listOf(it.tierLogo, it.crest) }).filter { it.isNotEmpty() }.distinct()
+}
+
+/**
+ * 위젯에 그리는 그림(등급 로고 · 팀컬러 그림) 보관함 (2026-12-24).
+ * 값을 받을 때 미리 내려받아 파일로 두고, 그릴 때는 파일만 읽는다.
+ */
+object WidgetPictures {
+    private val memory = HashMap<String, Bitmap>()
+
+    private fun file(context: Context, address: String): File? {
+        if (address.isEmpty()) return null
+        val dir = File(context.filesDir, "widget_images")
+        if (!dir.exists()) dir.mkdirs()
+        // 주소의 글자·숫자만 남겨 파일 이름으로 쓴다
+        return File(dir, address.map { if (it.isLetterOrDigit()) it else '_' }.joinToString("").takeLast(120))
+    }
+
+    /** "//…" · "http://…" 꼴 주소를 https 주소로 맞춘다 */
+    fun secure(address: String): String = when {
+        address.startsWith("//") -> "https:$address"
+        address.startsWith("http://") -> "https://" + address.removePrefix("http://")
+        else -> address
+    }
+
+    /** 보관해 둔 그림. 아직 내려받지 못했으면 null — 그 자리는 그림 없이 그린다. */
+    fun bitmap(context: Context, address: String): Bitmap? {
+        if (address.isEmpty()) return null
+        synchronized(memory) { memory[address] }?.let { return it }
+        val target = file(context, address) ?: return null
+        if (!target.exists()) return null
+        val decoded = try {
+            BitmapFactory.decodeFile(target.path)
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        synchronized(memory) { memory[address] = decoded }
+        return decoded
+    }
+
+    /**
+     * 아직 없는 그림만 내려받아 둔다 (네트워크를 쓰므로 화면 스레드에서 부르지 말 것).
+     * waitMs 안에 끝나지 않은 그림은 기다리지 않는다 — 다 받아지면 다음에 그릴 때 나온다.
+     */
+    fun fetch(context: Context, addresses: List<String>, waitMs: Long) {
+        val missing = addresses.distinct().filter { file(context, it)?.exists() == false }
+        if (missing.isEmpty() || waitMs < 300L) return
+        val deadline = System.currentTimeMillis() + waitMs
+        val workers = missing.map { address ->
+            thread {
+                var connection: HttpURLConnection? = null
+                try {
+                    if (!address.startsWith("https://") && !address.startsWith("http://10.0.2.2")) return@thread
+                    connection = URL(address).openConnection() as HttpURLConnection
+                    connection.connectTimeout = 3000
+                    connection.readTimeout = 3000
+                    if (connection.responseCode != 200) return@thread
+                    val bytes = connection.inputStream.use { it.readBytes() }
+                    if (bytes.size > 400_000 || BitmapFactory.decodeByteArray(bytes, 0, bytes.size) == null) return@thread
+                    val target = file(context, address) ?: return@thread
+                    val temp = File(target.path + ".part")
+                    temp.writeBytes(bytes)
+                    temp.renameTo(target)
+                } catch (e: Exception) {
+                    Log.w("PanenkaWidget", "그림을 받지 못했습니다: $e")
+                } finally {
+                    connection?.disconnect()
+                }
+            }
+        }
+        workers.forEach { it.join((deadline - System.currentTimeMillis()).coerceAtLeast(1L)) }
+    }
 }
 
 object WidgetStore {
@@ -120,6 +202,7 @@ object WidgetStore {
     private const val KEY_TIME = "fetched_at"
     private const val KEY_NEED_LOGIN = "need_login"
     private const val KEY_REFRESHING = "refreshing_until"
+    private const val KEY_CRESTS = "crests_json"                   // 매크로 계정의 팀컬러 그림 주소 {"감독명": {"url": 주소, "until": 다시 물어볼 때}}
     private const val KEY_MANAGERS_JSON = "managers_json"          // 감독별 조회 값 {"모드|감독명": 응답 본문}
     private const val MAX_MANAGERS = 3                             // 지정할 수 있는 감독 수 (앱의 WidgetManagerStore.maxCount와 같게)
     private const val FLUTTER_PREFS = "FlutterSharedPreferences"   // 앱(shared_preferences)이 토큰을 두는 곳
@@ -134,6 +217,25 @@ object WidgetStore {
         "월드클래스1", "월드클래스2", "월드클래스3", "프로1", "프로2", "프로3", "세미프로1", "세미프로2", "세미프로3",
         "유망주1", "유망주2", "유망주3",
     )
+
+    /** 등급 이름을 짧게: "챔피언스감독" → "챔피언스", "마스터1부감독" → "마스터1" */
+    fun shortTier(value: String): String {
+        var name = if (value.endsWith("감독") && value.length > 2) value.dropLast(2) else value
+        if (name.length >= 2 && name.endsWith("부") && name[name.length - 2].isDigit()) name = name.dropLast(1)
+        return name
+    }
+
+    /**
+     * 등급 이름 → 넥슨 등급 로고 주소. 감독모드용은 'MANAGER' 띠가 있는 그림, 1vs1·2vs2용은 띠가 없는 그림(앱 전적 목록과 같은 규칙).
+     * 표에 없는 이름(배치 경기 등)은 빈 글자.
+     */
+    fun tierLogoAddress(tierText: String, managerBand: Boolean): String {
+        val clean = shortTier(tierText).replace(" ", "")
+        if (clean.isEmpty()) return ""
+        val index = tierOrder.indexOfFirst { it.replace(" ", "") == clean }
+        if (index < 0) return ""
+        return "https://ssl.nexon.com/s2/game/fo4/obt/rank/large/update_2026/ico_rank$index${if (managerBand) "_m" else ""}.png"
+    }
 
     /** 위젯에 보여 줄 감독 */
     data class Target(val name: String, val mode: String) {
@@ -203,7 +305,66 @@ object WidgetStore {
     }
 
     /** 서버에서 지금 값을 받아 저장한다. 받았으면 true. (네트워크를 쓰므로 화면 스레드에서 부르지 말 것) */
-    fun fetch(context: Context): Boolean = if (isMacro(context)) fetchStatus(context) else fetchManager(context)
+    fun fetch(context: Context): Boolean {
+        val startedAt = System.currentTimeMillis()
+        val macro = isMacro(context)
+        val got = if (macro) fetchStatus(context) else fetchManager(context)
+        // 그림(등급 로고 · 팀컬러 그림)은 남은 시간 안에서만 받는다 — 위젯에 주어진 시간(약 10초)을 넘기지 않으려고
+        try {
+            if (macro) refreshCrests(context, 6500L - (System.currentTimeMillis() - startedAt))
+            WidgetPictures.fetch(context, load(context).pictureAddresses, 7500L - (System.currentTimeMillis() - startedAt))
+        } catch (e: Exception) {
+            Log.w("PanenkaWidget", "그림을 준비하지 못했습니다: $e")
+        }
+        return got
+    }
+
+    private fun savedCrests(context: Context): JSONObject = try {
+        JSONObject(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CRESTS, null) ?: "{}")
+    } catch (e: Exception) {
+        JSONObject()
+    }
+
+    /**
+     * 매크로 계정의 팀컬러 그림 주소를 감독명 조회로 알아 둔다 (상태 응답에는 없다 — 매크로 미니모드와 같은 방법).
+     * 조회 한 번마다 서버가 넥슨 랭킹을 읽으므로 6시간에 한 번만 묻고, 받지 못했으면 30분 뒤에 다시 묻는다.
+     */
+    private fun refreshCrests(context: Context, waitMs: Long) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_NEED_LOGIN, false)) return
+        val names = parseAccounts(prefs.getString(KEY_JSON, null)).map { it.name }.filter { it.isNotEmpty() }
+        val saved = savedCrests(context)
+        val now = System.currentTimeMillis()
+        val due = names.filter { (saved.optJSONObject(it)?.optLong("until", 0L) ?: 0L) < now }.take(4)
+        if (due.isEmpty() || waitMs < 1500L) return
+        val token = token(context)
+        val bodies = arrayOfNulls<String>(due.size)
+        val workers = due.mapIndexed { i, name ->
+            thread {
+                try {
+                    bodies[i] = fetchOneManager(context, Target(name, "manager"), token)
+                } catch (e: Exception) {
+                    Log.w("PanenkaWidget", "팀컬러 그림 주소를 받지 못했습니다: $e")
+                }
+            }
+        }
+        val deadline = now + waitMs
+        workers.forEach { it.join((deadline - System.currentTimeMillis()).coerceAtLeast(1L)) }
+        val merged = JSONObject()
+        for (name in names) saved.optJSONObject(name)?.let { merged.put(name, it) }   // 지금 없는 계정 것은 버린다
+        due.forEachIndexed { i, name ->
+            val body = bodies[i]
+            if (body != null) {
+                // 랭킹 1만 위 밖이면 그림 주소가 없다 → 빈 글자로 적어 둔다
+                val data = JSONObject(body).optJSONObject("data")
+                val address = if (data == null || data.isNull("team_color_img")) "" else WidgetPictures.secure(data.optString("team_color_img", "").trim())
+                merged.put(name, JSONObject().put("url", address).put("until", now + 6 * 3600_000L))
+            } else {
+                merged.put(name, JSONObject().put("url", saved.optJSONObject(name)?.optString("url", "") ?: "").put("until", now + 1800_000L))
+            }
+        }
+        prefs.edit().putString(KEY_CRESTS, merged.toString()).commit()
+    }
 
     /**
      * 서버에 한 번 묻는다. 돌려주는 값: (응답 코드, 본문) — 연결하지 못했으면 null.
@@ -329,8 +490,9 @@ object WidgetStore {
         }
         val needLogin = prefs.getBoolean(KEY_NEED_LOGIN, false) || token(context).isNullOrEmpty()
         val time = prefs.getString(KEY_TIME, "") ?: ""
+        val crests = savedCrests(context)
         val accounts = try {
-            parseAccounts(prefs.getString(KEY_JSON, null))
+            parseAccounts(prefs.getString(KEY_JSON, null)).map { it.copy(crest = crests.optJSONObject(it.name)?.optString("url", "") ?: "") }
         } catch (e: Exception) {
             emptyList()
         }
@@ -372,6 +534,8 @@ object WidgetStore {
             wins = record.getOrNull(0) ?: "", draws = record.getOrNull(1) ?: "", losses = record.getOrNull(2) ?: "",
             price = text("price"), teamColor = text("team_color"), formation = text("formation"),
             bestTier = bestTier, asOf = asOf,
+            tierLogo = tierLogoAddress(tierText, target.mode == "manager"),
+            crest = WidgetPictures.secure(text("team_color_img")),
         )
     }
 
@@ -507,6 +671,7 @@ object WidgetStore {
         return WidgetAccount(
             name, tierKey(tierText), tierText, number(a.opt("score")), rank, online, running,
             match, title, sub, lastMatch, wins, draws, losses, recent.takeLast(20),
+            tierLogo = tierLogoAddress(tierText, true),   // 매크로는 감독모드
         )
     }
 }

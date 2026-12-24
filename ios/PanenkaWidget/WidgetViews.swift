@@ -104,6 +104,161 @@ struct RefreshButton: View {
     }
 }
 
+/// 등급 이름을 짧게: "챔피언스감독" → "챔피언스", "마스터1부감독" → "마스터1" (감독명 랭킹·앱 검색 화면이 쓰는 이름과 같은 꼴)
+func shortTier(_ text: String) -> String {
+    var name = text.hasSuffix("감독") && text.count > 2 ? String(text.dropLast(2)) : text
+    if name.hasSuffix("부"), let digit = name.dropLast().last, digit.isNumber { name = String(name.dropLast()) }
+    return name
+}
+
+/// 보관해 둔 그림(등급 로고 · 팀컬러 그림) 한 장. 아직 내려받지 못했으면 아무것도 그리지 않는다.
+struct WidgetPicture: View {
+    let address: String
+    let size: CGFloat
+
+    var body: some View {
+        if let image = WidgetImages.image(address) {
+            if #available(iOS 18.0, *) {
+                // 홈 화면을 한 가지 색조로 쓰는 설정에서도 그림이 한 덩어리로 뭉개지지 않게 제 색으로 그린다
+                Image(uiImage: image).resizable().widgetAccentedRenderingMode(.fullColor).scaledToFit().frame(width: size, height: size)
+            } else {
+                Image(uiImage: image).resizable().scaledToFit().frame(width: size, height: size)
+            }
+        }
+    }
+}
+
+/// "감독명 · 등급" 한 줄. 감독명이 길면 감독명 쪽이 말줄임 되고 등급 이름은 언제나 다 보인다.
+/// logo(등급 로고 주소)를 주면 등급 이름 앞에 로고를 그린다.
+struct NameTierLine: View {
+    let name: String
+    let tier: String
+    let size: CGFloat
+    var tierWeight: Font.Weight = .bold
+    var logo: String = ""
+    var logoSize: CGFloat = 17
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Text(name).font(bodyFont(size, .bold)).lineLimit(1).truncationMode(.tail)
+            if !tier.isEmpty {
+                if WidgetImages.image(logo) != nil {
+                    Text(name.isEmpty ? "" : " · ").font(bodyFont(size, tierWeight)).fixedSize()
+                    WidgetPicture(address: logo, size: logoSize).padding(.trailing, 3)
+                    Text(tier).font(bodyFont(size, tierWeight)).lineLimit(1).fixedSize().layoutPriority(1)
+                } else {
+                    Text((name.isEmpty ? "" : " · ") + tier).font(bodyFont(size, tierWeight)).lineLimit(1).fixedSize().layoutPriority(1)
+                }
+            }
+        }
+    }
+}
+
+/// 작은 위젯의 등급 줄: 왼쪽에 등급 로고 · 등급 이름, 오른쪽 끝에 팀컬러 그림 (둘을 붙이면 그림 두 개가 나란히 놓여 헷갈린다)
+struct SmallTierRow: View {
+    let tier: String
+    let logo: String
+    let crest: String
+
+    var body: some View {
+        HStack(spacing: 4) {
+            WidgetPicture(address: logo, size: 20)
+            Text(shortTier(tier)).font(bodyFont(12, .medium)).lineLimit(1).minimumScaleFactor(0.75)
+            Spacer(minLength: 4)
+            WidgetPicture(address: crest, size: 20)
+        }
+    }
+}
+
+/// 순위 글에서 숫자만: "4,208위" → "4,208"
+func rankNumber(_ text: String) -> String { text.replacingOccurrences(of: "위", with: "") }
+
+/// 큰 숫자 + 작은 단위 한 덩어리: "2,775" + "점"
+struct NumberUnit: View {
+    let number: String
+    let unit: String
+    let size: CGFloat
+    var unitSize: CGFloat = 11
+    var numberColor: Color? = nil
+
+    var body: some View {
+        HStack(alignment: .lastTextBaseline, spacing: 2) {
+            if let color = numberColor {
+                Text(number).font(numFont(size)).foregroundStyle(color).lineLimit(1).fixedSize()
+            } else {
+                Text(number).font(numFont(size)).lineLimit(1).fixedSize()
+            }
+            if !unit.isEmpty { Text(unit).font(bodyFont(unitSize, .bold)).fixedSize() }
+        }
+    }
+}
+
+/// 랭킹 점수와 순위를 **같은 글자 크기**로 나란히 그린다: "2,775점        4,208위".
+/// 크기는 큰 것부터 차례로 대 보고 폭에 들어가는 첫 크기를 쓴다(둘은 언제나 같은 크기, 숫자는 자르지 않는다).
+struct ScoreRankPair: View {
+    let score: String
+    let rank: String          // 숫자만 ("4,208")
+    let sizes: [CGFloat]
+    var unitSize: CGFloat = 11
+    var numberColor: Color? = nil
+    var spread = true         // 참: 순위를 오른쪽 끝에 붙인다 / 거짓: 점수 옆에 붙인다
+    var gap: CGFloat = 8
+
+    private func row(_ size: CGFloat) -> some View {
+        HStack(alignment: .lastTextBaseline, spacing: 0) {
+            NumberUnit(number: score.isEmpty ? "-" : score, unit: score.isEmpty ? "" : "점", size: size, unitSize: unitSize, numberColor: numberColor)
+            if spread { Spacer(minLength: gap) } else { Spacer().frame(width: gap) }
+            NumberUnit(number: rank, unit: "위", size: size, unitSize: unitSize, numberColor: numberColor)
+        }
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            ForEach(sizes, id: \.self) { row($0) }
+        }
+    }
+}
+
+/// 글 한 줄을 큰 크기부터 차례로 대 보고 폭에 들어가는 첫 크기로 그린다(자르지 않는다).
+/// 가장 작은 크기로도 안 들어가면 make의 둘째 값(덧붙이는 승률)을 빼고 다시 대 본다.
+struct FitLine: View {
+    let sizes: [CGFloat]
+    let make: (CGFloat, Bool) -> Text
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            ForEach(sizes, id: \.self) { size in make(size, true).lineLimit(1).fixedSize() }
+            ForEach(sizes.suffix(3).map { -$0 }, id: \.self) { key in make(-key, false).lineLimit(1).fixedSize() }
+            make(sizes.last ?? 7, false).lineLimit(1).minimumScaleFactor(0.6)
+        }
+    }
+}
+
+/// 잠금 화면 네모 "랭킹 점수 · 순위"의 공통 틀(매크로 계정 · 감독명 랭킹 공용):
+/// 위 = 감독명 · 등급(작게) / 가운데 = 랭킹 점수와 순위(같은 크기) / 아래 = 전적 · 승률(작게)
+struct LockRankFrame: View {
+    let name: String
+    let tier: String
+    let score: String
+    let rank: String                       // 숫자만, 없으면 빈 글자
+    let record: ((CGFloat, Bool) -> Text)? // 없으면 아랫줄을 그리지 않는다
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: -1) {
+            NameTierLine(name: name, tier: tier, size: 9, tierWeight: .medium)
+            if rank.isEmpty {
+                NumberUnit(number: score.isEmpty ? "-" : score, unit: score.isEmpty ? "" : "점", size: 24, unitSize: 10)
+            } else {
+                ScoreRankPair(score: score, rank: rank, sizes: [24, 23, 22, 21, 20, 19, 18, 17, 16], unitSize: 10)
+            }
+            if let record = record {
+                FitLine(sizes: [9, 8.5, 8, 7.5, 7], make: record)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 /// "12승 3무 5패" — 숫자는 굵고 밝게
 func recordText(_ account: WidgetAccount, size: CGFloat, number: Color = .white) -> Text {
     let n = { (value: Int) in Text("\(value)").font(bodyFont(size, .bold)).foregroundColor(number) }
@@ -116,10 +271,15 @@ struct ScoreRow: View {
     let match: WidgetMatch
     var nameSize: CGFloat = 13
     var scoreSize: CGFloat = 50
+    var myCrest: String = ""    // 내 팀컬러 그림 주소 (내 감독명 앞에 그린다)
 
-    private func side(_ name: String, _ score: Int) -> some View {
+    private func side(_ name: String, _ score: Int, crest: String = "") -> some View {
         VStack(spacing: 0) {
-            Text(name).font(bodyFont(nameSize, .bold)).lineLimit(1)
+            HStack(spacing: 4) {
+                WidgetPicture(address: crest, size: nameSize + 3)
+                // 긴 감독명은 그림이 들어간 만큼 글자를 줄여 다 보이게 한다
+                Text(name).font(bodyFont(nameSize, .bold)).lineLimit(1).minimumScaleFactor(0.7).fixedSize(horizontal: false, vertical: true)
+            }
             Text("\(score)").font(numFont(scoreSize)).lineLimit(1)
         }
         .foregroundStyle(.white)
@@ -128,7 +288,7 @@ struct ScoreRow: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            side(match.myName, match.myScore)
+            side(match.myName, match.myScore, crest: myCrest)
             VStack(spacing: 7) {
                 Circle().fill(Color.white.opacity(0.45)).frame(width: 5, height: 5)
                 Circle().fill(Color.white.opacity(0.45)).frame(width: 5, height: 5)
@@ -207,17 +367,38 @@ struct Strip: View {
     let account: WidgetAccount
     let colors: TierColors
 
+    /// 오른쪽 묶음: 팀컬러 그림 · 감독명 · 등급 로고 · 등급 · 점수 · 순위.
+    /// 경기 중에는 감독명과 팀컬러 그림이 바로 아래 점수 줄에 나오므로 여기서는 등급 · 점수 · 순위만 쓴다.
+    @ViewBuilder private func right(size: CGFloat, tierText: Bool, shrink: Bool) -> some View {
+        let waiting = account.match == nil
+        let hasLogo = WidgetImages.image(account.tierLogo) != nil
+        let score = account.score.isEmpty ? "" : account.score + "점"
+        let tail = ((tierText ? [shortTier(account.tierText)] : []) + [score, account.rank]).filter { !$0.isEmpty }.joined(separator: " · ")
+        HStack(spacing: 4) {
+            if waiting {
+                WidgetPicture(address: account.crest, size: 16)
+                if shrink { Text(account.name).lineLimit(1) } else { Text(account.name).lineLimit(1).fixedSize() }
+            }
+            WidgetPicture(address: account.tierLogo, size: 18).padding(.leading, waiting ? 2 : 0)
+            // 로고가 없을 때는 감독명과 뒤 글자 사이에 가운뎃점을 넣는다
+            Text((waiting && !hasLogo && !tail.isEmpty ? "· " : "") + tail).lineLimit(1).fixedSize()
+        }
+        .font(bodyFont(size, .bold))
+    }
+
     var body: some View {
         HStack(spacing: 6) {
             Lamp(account: account, colors: colors)
-            Text(account.stripLabel).lineLimit(1).layoutPriority(1)
+            Text(account.stripLabel).lineLimit(1).fixedSize().layoutPriority(1)
             Spacer(minLength: 6)
-            // 자리가 모자라면 이름만 줄이고 점수는 끝까지 보여 준다
-            HStack(spacing: 0) {
-                Text(account.name).lineLimit(1)
-                if !account.score.isEmpty {
-                    Text(" · \(account.score)점").lineLimit(1).fixedSize()
+            // 넘치면 글자를 조금씩 줄여 본다 → 그래도 넘치면 등급 글자만 빼고(로고는 남는다) → 끝으로 이름을 줄인다
+            let hasLogo = WidgetImages.image(account.tierLogo) != nil
+            ViewThatFits(in: .horizontal) {
+                ForEach([12, 11.5, 11, 10.5, 10] as [CGFloat], id: \.self) { size in right(size: size, tierText: true, shrink: false) }
+                if hasLogo {
+                    ForEach([-12, -11, -10] as [CGFloat], id: \.self) { size in right(size: -size, tierText: false, shrink: false) }
                 }
+                right(size: 10, tierText: account.match == nil && !hasLogo, shrink: true)
             }
         }
         .font(bodyFont(12, .bold))
@@ -374,19 +555,36 @@ struct SmallView: View {
                 Text(account.shortState).font(bodyFont(11, .medium)).lineLimit(1).fixedSize()
             }
             Spacer(minLength: 0)
-            HStack(alignment: .lastTextBaseline, spacing: 3) {
-                Text(account.score.isEmpty ? "-" : account.score)
-                    .font(numFont(46)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.6)
-                if !account.score.isEmpty { Text("점").font(bodyFont(13, .bold)).fixedSize() }
+            // 등급(점수 위) → 랭킹 점수와 순위(같은 크기, 한 줄)
+            SmallTierRow(tier: account.tierText, logo: account.tierLogo, crest: account.crest)
+            let rank = rankNumber(account.rank)
+            if rank.isEmpty {
+                // 순위가 없는 등급: 점수만 크게
+                HStack(alignment: .lastTextBaseline, spacing: 3) {
+                    Text(account.score.isEmpty ? "-" : account.score)
+                        .font(numFont(40)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.6)
+                    if !account.score.isEmpty { Text("점").font(bodyFont(13, .bold)).fixedSize() }
+                }
+            } else {
+                ScoreRankPair(score: account.score, rank: rank, sizes: [32, 30, 28, 26, 24, 22, 20], unitSize: 12, numberColor: .white)
             }
-            Text([account.tierText, account.rank].filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(bodyFont(12, .medium)).lineLimit(1).minimumScaleFactor(0.8)
             Spacer(minLength: 0)
+            // 전적은 제 줄을 따로 쓴다(전에는 시각·새로고침 버튼과 한 줄이라 세 자리 전적부터 잘렸다)
+            ViewThatFits(in: .horizontal) {
+                ForEach([12, 11.5, 11, 10.5, 10, 9.5, 9] as [CGFloat], id: \.self) { size in
+                    recordText(account, size: size).lineLimit(1).fixedSize()
+                }
+                recordText(account, size: 9).lineLimit(1).minimumScaleFactor(0.6)
+            }
+            // 승률은 전적 아랫줄에 따로 쓴다(전적이 길어도 빠지지 않는다)
+            if account.total > 0 {
+                (Text("승률 ").font(bodyFont(12)) + Text("\(account.winRate)%").font(bodyFont(12, .bold)).foregroundColor(.white))
+                    .lineLimit(1).padding(.top, 1)
+            }
             HStack(spacing: 3) {
-                recordText(account, size: 12).lineLimit(1).minimumScaleFactor(0.7)
-                Spacer(minLength: 2)
                 Text(snap.noteShort.isEmpty ? snap.fetchedAt : snap.noteShort)
                     .font(bodyFont(10, snap.noteShort.isEmpty ? .regular : .bold)).lineLimit(1).fixedSize()
+                Spacer(minLength: 2)
                 RefreshButton(size: 22, color: colors.ink)
             }
             .padding(.trailing, -10)
@@ -406,7 +604,7 @@ struct MediumView: View {
             Strip(account: account, colors: colors)
             Group {
                 if let match = account.match {
-                    ScoreRow(match: match)
+                    ScoreRow(match: match, myCrest: account.crest)
                 } else {
                     StateBlock(account: account, accent: colors.accent)
                 }
@@ -440,8 +638,13 @@ struct LargeView: View {
             // 등급 판: 계정 이름 · 등급 / 랭킹 점수 / 상태 / 순위
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text([account.name, account.tierText].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(bodyFont(12, .bold)).lineLimit(1)
+                    // 경기 중에는 감독명과 팀컬러 그림이 아래 점수 줄에 나오므로 여기서는 등급만 쓴다(등급이 없으면 감독명을 그대로 둔다)
+                    let showName = account.match == nil || account.tierText.isEmpty
+                    HStack(spacing: 4) {
+                        if showName { WidgetPicture(address: account.crest, size: 15) }
+                        NameTierLine(name: showName ? account.name : "", tier: shortTier(account.tierText), size: 12, logo: account.tierLogo)
+                    }
+                    .frame(height: 15)
                     HStack(alignment: .lastTextBaseline, spacing: 3) {
                         Text(account.score.isEmpty ? "-" : account.score).font(numFont(30)).foregroundStyle(.white)
                             .lineLimit(1).fixedSize()
@@ -449,12 +652,16 @@ struct LargeView: View {
                     }
                 }
                 Spacer(minLength: 4)
-                VStack(alignment: .trailing, spacing: 6) {
+                VStack(alignment: .trailing, spacing: 0) {
                     HStack(spacing: 5) {
                         Lamp(account: account, colors: colors)
                         Text(account.stripLabel).font(bodyFont(11, .bold)).lineLimit(1)
                     }
-                    if !account.rank.isEmpty { Text(account.rank).font(bodyFont(12, .medium)) }
+                    .frame(height: 15)
+                    // 순위도 점수와 같은 글자 크기
+                    if !account.rank.isEmpty {
+                        NumberUnit(number: rankNumber(account.rank), unit: "위", size: 30, unitSize: 12, numberColor: .white)
+                    }
                 }
                 .fixedSize()
             }
@@ -465,7 +672,7 @@ struct LargeView: View {
 
             Spacer(minLength: 0)
             if let match = account.match {
-                ScoreRow(match: match, scoreSize: 42)
+                ScoreRow(match: match, scoreSize: 42, myCrest: account.crest)
                 Spacer(minLength: 0)
                 FlowBar(match: match, accent: colors.accent)
             } else {
@@ -600,28 +807,21 @@ struct LockScoreView: View {
     }
 }
 
-/// 네모 ②: 랭킹 점수 · 순위 · 전적
+/// 네모 ②: 감독명 · 등급 / 랭킹 점수 · 순위 / 전적
 struct LockRankView: View {
     let account: WidgetAccount?
     let needLogin: Bool
 
+    /// 전적 · 승률 글: "12승 3무 5패 · 60%" (rate가 거짓이면 전적까지만)
+    private func recordLabel(_ account: WidgetAccount, size: CGFloat, rate: Bool) -> Text {
+        recordText(account, size: size, number: .primary)
+            + Text(rate && account.total > 0 ? " · \(account.winRate)%" : "").font(bodyFont(size, .medium))
+    }
+
     var body: some View {
         if let account = account {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .lastTextBaseline, spacing: 2) {
-                    // 점수와 "점"은 줄이지도 자르지도 않는다(2026-12-24: 순위가 없는 등급에서 옆의 긴 등급 이름에 밀려
-                    // 점수가 "22…"로 잘렸다). 자리가 모자라면 옆의 순위·등급 이름이 작아지고, 그래도 모자라면 그쪽이 잘린다.
-                    Text(account.score.isEmpty ? "-" : account.score).font(numFont(30)).lineLimit(1)
-                        .fixedSize().layoutPriority(2)
-                    if !account.score.isEmpty { Text("점").font(bodyFont(11, .bold)).fixedSize().layoutPriority(2) }
-                    Spacer(minLength: 4)
-                    Text(account.rank.isEmpty ? account.tierText : account.rank).font(bodyFont(11, .medium)).lineLimit(1)
-                        .minimumScaleFactor(0.5).truncationMode(.tail)
-                }
-                (recordText(account, size: 11, number: .primary)
-                    + Text(account.total > 0 ? " · \(account.winRate)%" : "").font(bodyFont(11, .medium)))
-                    .lineLimit(1).minimumScaleFactor(0.7)
-            }
+            LockRankFrame(name: account.name, tier: shortTier(account.tierText), score: account.score, rank: rankNumber(account.rank),
+                          record: { size, rate in recordLabel(account, size: size, rate: rate) })
         } else {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Panenka").font(bodyFont(11, .bold))
@@ -694,11 +894,19 @@ struct ManagerStrip: View {
     let right: String
     let colors: TierColors
     var height: CGFloat = 36
+    var tier: String = ""       // 값이 있으면 감독명 뒤에 "· 등급 로고 등급"을 붙인다
+    var logo: String = ""       // 등급 로고 주소
+    var crest: String = ""      // 팀컬러 그림 주소 (감독명 앞)
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text(left).font(bodyFont(12, .bold)).lineLimit(1)
-            Spacer(minLength: 0)
+        HStack(spacing: 5) {
+            WidgetPicture(address: crest, size: 16)
+            if tier.isEmpty {
+                Text(left).font(bodyFont(12, .bold)).lineLimit(1)
+            } else {
+                NameTierLine(name: left, tier: tier, size: 12, logo: logo, logoSize: 18)
+            }
+            Spacer(minLength: 3)
             if !right.isEmpty { Text(right).font(bodyFont(12, .medium)).lineLimit(1).fixedSize() }
         }
         .foregroundStyle(colors.ink)
@@ -747,21 +955,29 @@ struct ManagerSmallView: View {
                 Text(manager.modeLabel).font(bodyFont(11, .medium)).lineLimit(1).fixedSize()
             }
             Spacer(minLength: 0)
-            HStack(alignment: .lastTextBaseline, spacing: 3) {
-                Text(manager.score.isEmpty ? "-" : manager.score)
-                    .font(numFont(46)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.6)
-                if !manager.score.isEmpty { Text("점").font(bodyFont(13, .bold)) }
-            }
-            Text([manager.tierText, manager.rank.isEmpty ? "" : manager.rank + "위"].filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(bodyFont(12, .medium)).lineLimit(1).minimumScaleFactor(0.75)
-            Spacer(minLength: 0)
-            HStack(spacing: 3) {
-                if !manager.winRate.isEmpty {
-                    (Text("승률 ").font(bodyFont(12)) + Text(manager.winRate).font(bodyFont(12, .bold)).foregroundColor(.white))
-                        .lineLimit(1).minimumScaleFactor(0.7)
+            // 등급(점수 위) → 랭킹 점수와 순위(같은 크기, 한 줄)
+            SmallTierRow(tier: manager.tierText, logo: manager.tierLogo, crest: manager.crest)
+            if manager.rank.isEmpty {
+                HStack(alignment: .lastTextBaseline, spacing: 3) {
+                    Text(manager.score.isEmpty ? "-" : manager.score)
+                        .font(numFont(40)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.6)
+                    if !manager.score.isEmpty { Text("점").font(bodyFont(13, .bold)) }
                 }
-                Spacer(minLength: 2)
+            } else {
+                ScoreRankPair(score: manager.score, rank: manager.rank, sizes: [32, 30, 28, 26, 24, 22, 20], unitSize: 12, numberColor: .white)
+            }
+            Spacer(minLength: 0)
+            // 시즌 전적 → 그 아랫줄에 승률 → 랭킹 기준 시각 · 새로고침
+            if !manager.wins.isEmpty {
+                FitLine(sizes: [12, 11.5, 11, 10.5, 10, 9.5, 9, 8.5]) { size, _ in seasonText(manager, size: size) }
+            }
+            if !manager.winRate.isEmpty {
+                (Text("승률 ").font(bodyFont(12)) + Text(manager.winRate).font(bodyFont(12, .bold)).foregroundColor(.white))
+                    .lineLimit(1).padding(.top, 1)
+            }
+            HStack(spacing: 3) {
                 Text(manager.asOf).font(bodyFont(10)).lineLimit(1).fixedSize()
+                Spacer(minLength: 2)
                 RefreshButton(size: 22, color: colors.ink)
             }
             .padding(.trailing, -10)
@@ -777,18 +993,22 @@ struct ManagerMediumView: View {
     var body: some View {
         let colors = Palette.manager(manager)
         VStack(spacing: 0) {
-            ManagerStrip(left: [manager.name, manager.tierText].filter { !$0.isEmpty }.joined(separator: " · "),
-                         right: manager.modeLabel, colors: colors)
+            ManagerStrip(left: manager.name, right: manager.modeLabel, colors: colors,
+                         tier: shortTier(manager.tierText), logo: manager.tierLogo, crest: manager.crest)
             HStack(alignment: .center, spacing: 12) {
                 // 왼쪽: 랭킹 점수 · 순위
                 VStack(alignment: .leading, spacing: 0) {
-                    HStack(alignment: .lastTextBaseline, spacing: 3) {
-                        Text(manager.score.isEmpty ? "-" : manager.score).font(numFont(44)).lineLimit(1).minimumScaleFactor(0.6)
-                        if !manager.score.isEmpty { Text("점").font(bodyFont(13, .bold)) }
-                    }
-                    .foregroundStyle(.white)
-                    if !manager.rank.isEmpty {
-                        Text(manager.rank + "위").font(bodyFont(13, .medium)).foregroundStyle(colors.accent).lineLimit(1)
+                    if manager.rank.isEmpty {
+                        HStack(alignment: .lastTextBaseline, spacing: 3) {
+                            Text(manager.score.isEmpty ? "-" : manager.score).font(numFont(44)).lineLimit(1).minimumScaleFactor(0.6)
+                            if !manager.score.isEmpty { Text("점").font(bodyFont(13, .bold)) }
+                        }
+                        .foregroundStyle(.white)
+                    } else {
+                        // 점수와 순위를 같은 크기로 한 줄
+                        ScoreRankPair(score: manager.score, rank: manager.rank, sizes: [40, 38, 36, 34, 32, 30, 28, 26, 24], unitSize: 13,
+                                      numberColor: .white, spread: false, gap: 12)
+                            .foregroundStyle(.white)
                     }
                 }
                 Spacer(minLength: 0)
@@ -874,8 +1094,10 @@ struct ManagerLargeView: View {
             // 등급 판: 감독명 · 등급 / 랭킹 점수 / 모드 / 순위
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text([manager.name, manager.tierText].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(bodyFont(12, .bold)).lineLimit(1)
+                    HStack(spacing: 4) {
+                        WidgetPicture(address: manager.crest, size: 15)
+                        NameTierLine(name: manager.name, tier: shortTier(manager.tierText), size: 12, logo: manager.tierLogo)
+                    }
                     HStack(alignment: .lastTextBaseline, spacing: 3) {
                         Text(manager.score.isEmpty ? "-" : manager.score).font(numFont(30)).foregroundStyle(.white)
                         if !manager.score.isEmpty { Text("점").font(bodyFont(12, .bold)) }
@@ -885,10 +1107,7 @@ struct ManagerLargeView: View {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(manager.modeLabel).font(bodyFont(11, .medium)).lineLimit(1)
                     if !manager.rank.isEmpty {
-                        HStack(alignment: .lastTextBaseline, spacing: 1) {
-                            Text(manager.rank).font(numFont(20)).foregroundStyle(.white)
-                            Text("위").font(bodyFont(12, .bold))
-                        }
+                        NumberUnit(number: manager.rank, unit: "위", size: 30, unitSize: 12, numberColor: .white)
                     }
                 }
                 .fixedSize()
@@ -1010,20 +1229,13 @@ struct ManagerLockRankView: View {
 
     var body: some View {
         if manager.state == .ranked {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .lastTextBaseline, spacing: 2) {
-                    // 순위·"점"은 제 크기로 두고, 점수가 길면(다섯 자리) 말줄임 대신 점수 글자를 줄인다
-                    Text(manager.score.isEmpty ? "-" : manager.score).font(numFont(30)).lineLimit(1)
-                        .minimumScaleFactor(0.6)
-                    if !manager.score.isEmpty { Text("점").font(bodyFont(11, .bold)).fixedSize() }
-                    Spacer(minLength: 4)
-                    if !manager.rank.isEmpty {
-                        Text(manager.rank + "위").font(bodyFont(11, .medium)).lineLimit(1).fixedSize()
-                    }
-                }
-                Text([manager.name, manager.tierText].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(bodyFont(11, .medium)).lineLimit(1).minimumScaleFactor(0.7)
-            }
+            LockRankFrame(name: manager.name, tier: shortTier(manager.tierText), score: manager.score, rank: manager.rank,
+                          record: manager.wins.isEmpty ? nil : { size, rate in
+                              let n = { (value: String) in Text(value).font(bodyFont(size, .bold)).foregroundColor(.primary) }
+                              let l = { (label: String) in Text(label).font(bodyFont(size)) }
+                              return n(manager.wins) + l("승 ") + n(manager.draws) + l("무 ") + n(manager.losses) + l("패")
+                                  + Text(rate && !manager.winRate.isEmpty ? " · \(manager.winRate)" : "").font(bodyFont(size, .medium))
+                          })
         } else {
             ManagerLockNotice(manager: manager)
         }

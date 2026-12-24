@@ -242,7 +242,7 @@ struct PanenkaHomeWidget: Widget {
         AppIntentConfiguration(kind: "PanenkaHome", intent: SelectAccountIntent.self, provider: PanenkaProvider()) { entry in
             HomeEntryView(entry: entry)
         }
-        .configurationDisplayName("랭킹 현황")
+        .configurationDisplayName("현황")
         .description("랭킹 점수와 순위, 승률, 전적을 보여 줍니다. 매크로 실행 중에는 지금 경기 점수가 나옵니다.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
         .contentMarginsDisabled()

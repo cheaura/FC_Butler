@@ -24,6 +24,8 @@ enum class WidgetKind(val baseW: Float, val baseH: Float) {
 }
 
 class WidgetPainter(context: Context) {
+    private val appContext: Context = context.applicationContext
+    private val picturePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val base = Color.parseColor("#131217")
     private val mute = Color.parseColor("#A6A3B0")
     private val lose = Color.parseColor("#E0706F")
@@ -184,6 +186,106 @@ class WidgetPainter(context: Context) {
         line.strokeJoin = Paint.Join.MITER
     }
 
+    /** 등급 이름을 짧게: "챔피언스감독" → "챔피언스", "마스터1부감독" → "마스터1" */
+    private fun shortTier(value: String): String = WidgetStore.shortTier(value)
+
+    /** 보관해 둔 그림(등급 로고 · 팀컬러 그림)이 있는가 */
+    private fun hasPicture(address: String): Boolean = WidgetPictures.bitmap(appContext, address) != null
+
+    /**
+     * 보관해 둔 그림을 왼쪽 끝 x, 세로 가운데 cy에 맞춰 sizeDp 크기 네모 안에 그린다.
+     * 그렸으면 그 폭을, 아직 내려받지 못했으면 0을 돌려준다(그 자리는 그림 없이 그린다).
+     */
+    private fun picture(canvas: Canvas, address: String, x: Float, cy: Float, sizeDp: Float): Float {
+        val bitmap = WidgetPictures.bitmap(appContext, address) ?: return 0f
+        val box = sizeDp * u
+        val scale = minOf(box / bitmap.width, box / bitmap.height)
+        val bw = bitmap.width * scale
+        val bh = bitmap.height * scale
+        val left = x + (box - bw) / 2f
+        canvas.drawBitmap(bitmap, null, RectF(left, cy - bh / 2f, left + bw, cy + bh / 2f), picturePaint)
+        return box
+    }
+
+    /**
+     * "감독명 · 등급" 한 줄. 자리가 모자라면 감독명 쪽만 줄이고 등급 이름은 끝까지 보여 준다.
+     * logo(등급 로고 주소)의 그림이 있으면 등급 이름 앞에 로고를 그린다.
+     */
+    private fun nameTier(
+        canvas: Canvas, name: String, tierName: String, x: Float, cy: Float, maxWidth: Float, sizeDp: Float, color: Int,
+        logo: String = "", logoSize: Float = 17f,
+    ) {
+        if (tierName.isNotEmpty() && hasPicture(logo)) {
+            val dotText = if (name.isEmpty()) "" else " · "
+            val logoWidth = logoSize * u + 3f * u
+            val tailWidth = measure(bold, sizeDp, dotText + tierName) + logoWidth
+            set(bold, sizeDp, color)
+            var cursor = x
+            if (name.isNotEmpty()) cursor += write(canvas, name, cursor, cy, (maxWidth - tailWidth).coerceAtLeast(1f))
+            if (dotText.isNotEmpty()) cursor += write(canvas, dotText, cursor, cy)
+            picture(canvas, logo, cursor, cy, logoSize)
+            write(canvas, tierName, cursor + logoWidth, cy)
+            return
+        }
+        val tail = if (tierName.isEmpty()) "" else if (name.isEmpty()) tierName else " · $tierName"
+        val tailWidth = measure(bold, sizeDp, tail)
+        set(bold, sizeDp, color)
+        val nameWidth = if (name.isEmpty()) 0f else write(canvas, name, x, cy, (maxWidth - tailWidth).coerceAtLeast(1f))
+        if (tail.isNotEmpty()) write(canvas, tail, x + nameWidth, cy)
+    }
+
+    /** 작은 위젯의 등급 줄: 왼쪽에 등급 로고 · 등급 이름, 오른쪽 끝에 팀컬러 그림 (둘을 붙이면 그림 두 개가 나란히 놓여 헷갈린다) */
+    private fun smallTierRow(canvas: Canvas, tierName: String, logo: String, crest: String, left: Float, right: Float, cy: Float, color: Int) {
+        val crestWidth = picture(canvas, crest, right - 20f * u, cy, 20f)
+        val logoWidth = picture(canvas, logo, left, cy, 20f)
+        val x = left + if (logoWidth > 0f) logoWidth + 4f * u else 0f
+        val room = right - x - if (crestWidth > 0f) crestWidth + 4f * u else 0f
+        writeFit(canvas, tierName, x, cy, room, medium, 12f, color)
+    }
+
+    /** 큰 숫자와 작은 단위("2,775" + "점")를 밑줄을 맞춰 쓴다. x는 정렬 기준점(왼쪽 정렬이면 왼쪽 끝, 오른쪽 정렬이면 오른쪽 끝). 쓴 폭을 돌려준다. */
+    private fun numberUnit(
+        canvas: Canvas, number: String, unit: String, x: Float, cy: Float, sizeDp: Float, unitSize: Float, unitColor: Int,
+        alignRight: Boolean = false,
+    ): Float {
+        val gap = 2f * u
+        val unitWidth = if (unit.isEmpty()) 0f else measure(bold, unitSize, unit) + gap
+        val numberWidth = measure(numFace, sizeDp, number)
+        val left = if (alignRight) x - numberWidth - unitWidth else x
+        set(numFace, sizeDp, white)
+        val metrics = text.fontMetrics
+        val baseline = cy - (metrics.ascent + metrics.descent) / 2f
+        canvas.drawText(number, left, baseline, text)
+        if (unit.isNotEmpty()) {
+            set(bold, unitSize, unitColor)
+            canvas.drawText(unit, left + numberWidth + gap, baseline, text)
+        }
+        return numberWidth + unitWidth
+    }
+
+    /**
+     * 랭킹 점수와 순위를 **같은 글자 크기**로 한 줄에 쓴다: "2,775점        4,208위".
+     * 폭(right - left)에 들어가는 가장 큰 크기(maxSize부터 1씩 줄여 minSize까지)를 쓰고 숫자는 자르지 않는다.
+     * spread가 참이면 순위를 오른쪽 끝에 붙이고, 거짓이면 점수 옆에 gap만큼 띄워 쓴다. 쓴 폭(순위 끝까지)을 돌려준다.
+     */
+    private fun scoreRankPair(
+        canvas: Canvas, score: String, rank: String, left: Float, right: Float, cy: Float, maxSize: Float, minSize: Float,
+        unitSize: Float, unitColor: Int, spread: Boolean = true, gapDp: Float = 8f,
+    ): Float {
+        val scoreText = score.ifEmpty { "-" }
+        val scoreUnit = if (score.isEmpty()) "" else "점"
+        val units = measure(bold, unitSize, scoreUnit) + measure(bold, unitSize, "위") + 4f * u
+        var size = maxSize
+        while (size > minSize && measure(numFace, size, scoreText) + measure(numFace, size, rank) + units + gapDp * u > right - left) size -= 1f
+        val scoreWidth = numberUnit(canvas, scoreText, scoreUnit, left, cy, size, unitSize, unitColor)
+        return if (spread) {
+            numberUnit(canvas, rank, "위", right, cy, size, unitSize, unitColor, alignRight = true)
+            right - left
+        } else {
+            scoreWidth + gapDp * u + numberUnit(canvas, rank, "위", left + scoreWidth + gapDp * u, cy, size, unitSize, unitColor)
+        }
+    }
+
     private fun timeLabel(snap: WidgetSnapshot, withSuffix: Boolean): String = when {
         snap.refreshing -> "받는 중"
         snap.fetchedAt.isEmpty() -> ""
@@ -205,15 +307,33 @@ class WidgetPainter(context: Context) {
     }
 
     /** 감독명 아래 큰 점수 두 개와 가운데 점 두 개 */
-    private fun scoreRow(canvas: Canvas, left: Float, right: Float, cy: Float, match: WidgetMatch, nameSize: Float, scoreSize: Float) {
+    /** myCrest: 내 팀컬러 그림 주소 — 그림이 있으면 내 감독명 앞에 그린다 */
+    private fun scoreRow(
+        canvas: Canvas, left: Float, right: Float, cy: Float, match: WidgetMatch, nameSize: Float, scoreSize: Float, myCrest: String = "",
+    ) {
         val width = right - left
         val cxL = left + width * 0.25f
         val cxR = left + width * 0.75f
         val nameY = cy - scoreSize * u * 0.5f
         val scoreY = cy + nameSize * u * 0.62f
-        set(bold, nameSize, white, Paint.Align.CENTER)
-        write(canvas, match.myName, cxL, nameY, width * 0.44f)
-        write(canvas, match.oppName, cxR, nameY, width * 0.44f)
+        val room = width * 0.44f
+        if (hasPicture(myCrest)) {
+            // 긴 감독명은 그림이 들어간 만큼 글자를 줄여 다 보이게 한다
+            val crestSize = nameSize + 3f
+            val crestWidth = crestSize * u + 4f * u
+            var size = nameSize
+            while (size > nameSize * 0.7f && measure(bold, size, match.myName) + crestWidth > room) size -= 0.5f
+            val nameWidth = minOf(measure(bold, size, match.myName), room - crestWidth)
+            val startX = cxL - (crestWidth + nameWidth) / 2f
+            picture(canvas, myCrest, startX, nameY, crestSize)
+            set(bold, size, white)
+            write(canvas, match.myName, startX + crestWidth, nameY, room - crestWidth)
+            set(bold, nameSize, white, Paint.Align.CENTER)
+        } else {
+            set(bold, nameSize, white, Paint.Align.CENTER)
+            write(canvas, match.myName, cxL, nameY, room)
+        }
+        write(canvas, match.oppName, cxR, nameY, room)
         set(numFace, scoreSize, white, Paint.Align.CENTER)
         write(canvas, match.myScore.toString(), cxL, scoreY)
         write(canvas, match.oppScore.toString(), cxR, scoreY)
@@ -327,29 +447,46 @@ class WidgetPainter(context: Context) {
         lamp(canvas, w - pad - stateWidth - 9f * u, topY, account, colors)
         set(bold, 12f, ink)
         write(canvas, account.name, pad, topY, w - pad * 2 - stateWidth - 22f * u)
-        // 가운데: 랭킹 점수 · 등급과 순위
-        val scoreY = h * 0.47f
-        if (account.score.isNotEmpty()) {
-            set(numFace, 46f, white)
-            val scoreWidth = write(canvas, account.score, pad, scoreY, w - pad * 2 - 16f * u)
-            set(bold, 13f, ink)
-            write(canvas, "점", pad + scoreWidth + 3f * u, scoreY + 10f * u)
-        } else {
-            set(numFace, 46f, white)
-            write(canvas, "-", pad, scoreY)
-        }
-        val info = listOf(account.tierText, account.rank).filter { it.isNotEmpty() }.joinToString(" · ")
-        set(medium, 12f, ink)
-        write(canvas, info, pad, scoreY + 32f * u, w - pad * 2)
-        // 아래: 전적 · 갱신 시각 · 새로고침
+        // 아래: 전적 → 그 아랫줄에 승률 → 갱신 시각 · 새로고침 (전적·승률은 제 줄을 따로 써서 길어도 빠지지 않는다)
         val bottomY = h - 21f * u
+        val showRate = account.total > 0
+        val recordY = bottomY - (if (showRate) 41f else 25f) * u
+        // 가운데: 등급(점수 위) → 랭킹 점수와 순위(같은 크기, 한 줄). 순위가 없는 등급은 점수만 크게.
+        val rank = account.rank.removeSuffix("위")
+        val scoreY = smallScoreY(topY, recordY, rank.isEmpty())
+        val soloSize = if (showRate) 40f else 46f
+        smallTierRow(
+            canvas, shortTier(account.tierText), account.tierLogo, account.crest, pad, w - pad,
+            scoreY - (if (rank.isEmpty()) soloSize * 0.5f + 8f else 26f) * u, ink,
+        )
+        if (rank.isEmpty()) {
+            val scoreText = account.score.ifEmpty { "-" }
+            var size = soloSize
+            while (size > 28f && measure(numFace, size, scoreText) + 20f * u > w - pad * 2) size -= 1f
+            numberUnit(canvas, scoreText, if (account.score.isEmpty()) "" else "점", pad, scoreY, size, 13f, ink)
+        } else {
+            scoreRankPair(canvas, account.score, rank, pad, w - pad, scoreY, 32f, 16f, 12f, ink)
+        }
+        var recordSize = 12f
+        while (recordSize > 8f && measureRecord(recordSize, account) > w - pad * 2) recordSize -= 0.5f
+        record(canvas, pad, recordY, recordSize, account, ink)
+        if (showRate) rateLine(canvas, pad, bottomY - 25f * u, "${account.winRate}%", ink)
         val buttonCx = w - 23f * u
         refreshButton(canvas, buttonCx, bottomY, 22f, ink, snap.refreshing)
-        set(regular, 10f, ink, Paint.Align.RIGHT)
-        val timeWidth = write(canvas, timeLabel(snap, false), buttonCx - 16f * u, bottomY)
-        val limit = buttonCx - 16f * u - timeWidth - 4f * u
-        if (pad + measureRecord(12f, account) <= limit) record(canvas, pad, bottomY, 12f, account, ink)
-        else record(canvas, pad, bottomY, 10.5f, account, ink)
+        set(regular, 10f, ink)
+        write(canvas, timeLabel(snap, false), pad, bottomY, buttonCx - 16f * u - pad)
+    }
+
+    /** 작은 위젯에서 점수 줄의 세로 위치: 이름 줄과 전적 줄 사이 한가운데에 '등급 + 점수' 묶음을 둔다 */
+    private fun smallScoreY(topY: Float, recordY: Float, scoreOnly: Boolean): Float =
+        (topY + 10f * u + recordY - 9f * u) / 2f + (if (scoreOnly) 11f else 9f) * u
+
+    /** "승률 36%" 한 줄 (전적 아랫줄) */
+    private fun rateLine(canvas: Canvas, x: Float, cy: Float, rate: String, labelColor: Int) {
+        set(regular, 12f, labelColor)
+        val labelWidth = write(canvas, "승률 ", x, cy)
+        set(bold, 12f, white)
+        write(canvas, rate, x + labelWidth, cy)
     }
 
     private fun measureRecord(sizeDp: Float, account: WidgetAccount): Float =
@@ -360,15 +497,54 @@ class WidgetPainter(context: Context) {
     private fun strip(canvas: Canvas, w: Float, height: Float, account: WidgetAccount, colors: IntArray) {
         band(canvas, RectF(0f, 0f, w, height), colors)
         val cy = height / 2f
-        // 오른쪽: 계정 이름 · 랭킹 점수 — 자리가 모자라면 이름만 줄이고 점수는 끝까지 보여 준다
-        val scoreText = if (account.score.isNotEmpty()) " · ${account.score}점" else ""
-        set(bold, 12f, colors[3], Paint.Align.RIGHT)
-        val scoreWidth = write(canvas, scoreText, w - 14f * u, cy)
-        val nameWidth = write(canvas, account.name, w - 14f * u - scoreWidth, cy, w * 0.5f - scoreWidth)
-        val rightWidth = scoreWidth + nameWidth
+        val ink = colors[3]
+        // 오른쪽 묶음: 팀컬러 그림 · 감독명 · 등급 로고 · 등급 · 점수 · 순위.
+        // 경기 중에는 감독명과 팀컬러 그림이 바로 아래 점수 줄에 나오므로 여기서는 등급 · 점수 · 순위만 쓴다.
+        val waiting = account.match == null
+        val hasLogo = hasPicture(account.tierLogo)
+        val hasCrest = waiting && hasPicture(account.crest)
+        val label = stripLabel(account)
+        val labelLeft = 27f * u
+        val right = w - 14f * u
+        val gap = 4f * u
+        val scoreText = if (account.score.isNotEmpty()) "${account.score}점" else ""
+        fun tail(withTier: Boolean): String {
+            val joined = listOf(if (withTier) shortTier(account.tierText) else "", scoreText, account.rank).filter { it.isNotEmpty() }.joinToString(" · ")
+            // 로고가 없을 때는 감독명과 뒤 글자 사이에 가운뎃점을 넣는다
+            return if (waiting && !hasLogo && joined.isNotEmpty()) "· $joined" else joined
+        }
+        fun fixedWidth(size: Float, withTier: Boolean): Float =
+            measure(bold, size, tail(withTier)) + (if (hasLogo) 18f * u + gap + 2f * u else 0f) + (if (hasCrest) 16f * u + gap else 0f) + (if (waiting) gap else 0f)
+        val room = right - labelLeft - measure(bold, 12f, label) - 10f * u   // 오른쪽 묶음이 쓸 수 있는 폭
+        // 넘치면 글자를 조금씩 줄여 본다 → 그래도 넘치면 등급 글자만 빼고(로고는 남는다) → 끝으로 이름을 줄인다
+        val tries = ArrayList<Pair<Float, Boolean>>()
+        for (size in listOf(12f, 11.5f, 11f, 10.5f, 10f)) tries.add(size to true)
+        if (hasLogo) for (size in listOf(12f, 11f, 10f)) tries.add(size to false)
+        val nameOf = { size: Float -> if (waiting) measure(bold, size, account.name) else 0f }
+        val picked = tries.firstOrNull { fixedWidth(it.first, it.second) + nameOf(it.first) <= room }
+            ?: (10f to (waiting && !hasLogo))
+        val size = picked.first
+        val tailText = tail(picked.second)
+        set(bold, size, ink, Paint.Align.RIGHT)
+        var cursor = right - write(canvas, tailText, right, cy)
+        if (hasLogo) {
+            cursor -= 18f * u + gap
+            picture(canvas, account.tierLogo, cursor, cy, 18f)
+            cursor -= 2f * u
+        }
+        if (waiting) {
+            cursor -= gap
+            val nameRoom = (room - fixedWidth(size, picked.second)).coerceAtLeast(20f * u)
+            set(bold, size, ink, Paint.Align.RIGHT)
+            cursor -= write(canvas, account.name, cursor, cy, nameRoom)
+            if (hasCrest) {
+                cursor -= 16f * u + gap
+                picture(canvas, account.crest, cursor, cy, 16f)
+            }
+        }
         lamp(canvas, 17.5f * u, cy, account, colors)
-        set(bold, 12f, colors[3])
-        write(canvas, stripLabel(account), 27f * u, cy, w - 27f * u - 14f * u - rightWidth - 10f * u)
+        set(bold, 12f, ink)
+        write(canvas, label, labelLeft, cy, (cursor - 10f * u - labelLeft).coerceAtLeast(1f))
     }
 
     private fun drawMedium(canvas: Canvas, w: Float, h: Float, snap: WidgetSnapshot, account: WidgetAccount) {
@@ -379,7 +555,7 @@ class WidgetPainter(context: Context) {
         val footTop = h - 38f * u
         val cy = (stripH + footTop) / 2f
         val match = account.match
-        if (match != null) scoreRow(canvas, 18f * u, w - 18f * u, cy, match, 13f, 50f)
+        if (match != null) scoreRow(canvas, 18f * u, w - 18f * u, cy, match, 13f, 50f, account.crest)
         else stateBlock(canvas, 16f * u, w - 16f * u, cy, account, colors[4])
         foot(canvas, w, h, snap, account, true)
     }
@@ -397,19 +573,22 @@ class WidgetPainter(context: Context) {
         set(bold, 11f, ink, Paint.Align.RIGHT)
         val labelWidth = write(canvas, stripLabel(account), w - 16f * u, 22f * u, w * 0.5f)
         lamp(canvas, w - 16f * u - labelWidth - 9f * u, 22f * u, account, colors)
+        // 순위도 랭킹 점수와 같은 글자 크기
         if (account.rank.isNotEmpty()) {
-            set(medium, 12f, ink, Paint.Align.RIGHT)
-            write(canvas, account.rank, w - 16f * u, 43f * u)
+            numberUnit(canvas, account.rank.removeSuffix("위"), "위", w - 16f * u, 43f * u, 30f, 12f, ink, alignRight = true)
         }
-        val title = listOf(account.name, account.tierText).filter { it.isNotEmpty() }.joinToString(" · ")
-        set(bold, 12f, ink)
-        write(canvas, title, 16f * u, 19f * u, w - 32f * u - labelWidth - 24f * u)
-        set(numFace, 30f, white)
-        val scoreWidth = write(canvas, account.score.ifEmpty { "-" }, 16f * u, 43f * u)
-        if (account.score.isNotEmpty()) {
-            set(bold, 12f, ink)
-            write(canvas, "점", 16f * u + scoreWidth + 3f * u, 47f * u)
+        // 경기 중에는 감독명과 팀컬러 그림이 아래 점수 줄에 나오므로 여기서는 등급만 쓴다(등급이 없으면 감독명을 그대로 둔다)
+        val showName = account.match == null || account.tierText.isEmpty()
+        var nameX = 16f * u
+        if (showName) {
+            val crestWidth = picture(canvas, account.crest, nameX, 19f * u, 15f)
+            if (crestWidth > 0f) nameX += crestWidth + 4f * u
         }
+        nameTier(
+            canvas, if (showName) account.name else "", shortTier(account.tierText), nameX, 19f * u,
+            w - 16f * u - nameX - labelWidth - 24f * u, 12f, ink, account.tierLogo,
+        )
+        numberUnit(canvas, account.score.ifEmpty { "-" }, if (account.score.isEmpty()) "" else "점", 16f * u, 43f * u, 30f, 12f, ink)
         // 몸통: 남는 세로 공간을 네 덩어리에 고르게 나눈다
         val bodyTop = headH
         val bodyBottom = h - 38f * u
@@ -417,7 +596,7 @@ class WidgetPainter(context: Context) {
         val match = account.match
         val rowCy = bodyTop + 44f * unit
         if (match != null) {
-            scoreRow(canvas, 18f * u, w - 18f * u, rowCy, match, 13f, 42f)
+            scoreRow(canvas, 18f * u, w - 18f * u, rowCy, match, 13f, 42f, account.crest)
             flow(canvas, 20f * u, w - 20f * u, bodyTop + 100f * unit, match, accent)
         } else {
             stateBlock(canvas, 16f * u, w - 16f * u, bodyTop + 62f * unit, account, accent)
@@ -595,28 +774,43 @@ class WidgetPainter(context: Context) {
         val modeWidth = write(canvas, m.modeLabel, w - pad, topY)
         set(bold, 12f, ink)
         write(canvas, m.name, pad, topY, w - pad * 2 - modeWidth - 8f * u)
-        // 가운데: 랭킹 점수 · 등급과 순위
-        val scoreY = h * 0.47f
-        set(numFace, 46f, white)
-        val scoreWidth = write(canvas, m.score.ifEmpty { "-" }, pad, scoreY, w - pad * 2 - 16f * u)
-        if (m.score.isNotEmpty()) {
-            set(bold, 13f, ink)
-            write(canvas, "점", pad + scoreWidth + 3f * u, scoreY + 10f * u)
-        }
-        val info = listOf(m.tierText, if (m.rank.isNotEmpty()) "${m.rank}위" else "").filter { it.isNotEmpty() }.joinToString(" · ")
-        writeFit(canvas, info, pad, scoreY + 32f * u, w - pad * 2, medium, 12f, ink)
-        // 아래: 승률 · 랭킹 기준 시각 · 새로고침
+        // 아래: 시즌 전적 → 그 아랫줄에 승률 → 랭킹 기준 시각 · 새로고침
         val bottomY = h - 21f * u
+        val showRecord = m.wins.isNotEmpty()
+        val showRate = m.winRate.isNotEmpty()
+        val recordY = bottomY - (if (showRecord && showRate) 41f else 25f) * u
+        // 가운데: 등급(점수 위) → 랭킹 점수와 순위(같은 크기, 한 줄). 순위가 없으면 점수만 크게.
+        val scoreY = smallScoreY(topY, recordY, m.rank.isEmpty())
+        val soloSize = if (showRecord && showRate) 40f else 46f
+        smallTierRow(
+            canvas, shortTier(m.tierText), m.tierLogo, m.crest, pad, w - pad,
+            scoreY - (if (m.rank.isEmpty()) soloSize * 0.5f + 8f else 26f) * u, ink,
+        )
+        if (m.rank.isEmpty()) {
+            val scoreText = m.score.ifEmpty { "-" }
+            var size = soloSize
+            while (size > 28f && measure(numFace, size, scoreText) + 20f * u > w - pad * 2) size -= 1f
+            numberUnit(canvas, scoreText, if (m.score.isEmpty()) "" else "점", pad, scoreY, size, 13f, ink)
+        } else {
+            scoreRankPair(canvas, m.score, m.rank, pad, w - pad, scoreY, 32f, 16f, 12f, ink)
+        }
+        if (showRecord) {
+            val parts = listOf(m.wins to "승 ", m.draws to "무 ", m.losses to "패")
+            var size = 12f
+            while (size > 8f && parts.sumOf { (measure(bold, size, it.first) + measure(regular, size, it.second)).toDouble() } > w - pad * 2) size -= 0.5f
+            var x = pad
+            for ((number, label) in parts) {
+                set(bold, size, white)
+                x += write(canvas, number, x, recordY)
+                set(regular, size, ink)
+                x += write(canvas, label, x, recordY)
+            }
+        }
+        if (showRate) rateLine(canvas, pad, bottomY - 25f * u, m.winRate, ink)
         val buttonCx = w - 23f * u
         refreshButton(canvas, buttonCx, bottomY, 22f, ink, snap.refreshing)
-        set(regular, 10f, ink, Paint.Align.RIGHT)
-        val timeWidth = write(canvas, managerTime(snap, m, false), buttonCx - 16f * u, bottomY)
-        if (m.winRate.isNotEmpty()) {
-            set(regular, 12f, ink)
-            val labelWidth = write(canvas, "승률 ", pad, bottomY)
-            set(bold, 12f, white)
-            write(canvas, m.winRate, pad + labelWidth, bottomY, buttonCx - 16f * u - timeWidth - 4f * u - pad - labelWidth)
-        }
+        set(regular, 10f, ink)
+        write(canvas, managerTime(snap, m, false), pad, bottomY, buttonCx - 16f * u - pad)
     }
 
     /** 맨 위 띠: 왼쪽 감독명 · 등급, 오른쪽 모드 (매크로용과 달리 켜짐 표시 점이 없다) */
@@ -626,8 +820,10 @@ class WidgetPainter(context: Context) {
         set(medium, 12f, colors[3], Paint.Align.RIGHT)
         val modeWidth = write(canvas, m.modeLabel, w - 14f * u, cy)
         set(bold, 12f, colors[3])
-        val title = listOf(m.name, m.tierText).filter { it.isNotEmpty() }.joinToString(" · ")
-        write(canvas, title, 14f * u, cy, w - 28f * u - modeWidth - 8f * u)
+        var nameX = 14f * u
+        val crestWidth = picture(canvas, m.crest, nameX, cy, 16f)
+        if (crestWidth > 0f) nameX += crestWidth + 5f * u
+        nameTier(canvas, m.name, shortTier(m.tierText), nameX, cy, w - 14f * u - nameX - modeWidth - 8f * u, 12f, colors[3], m.tierLogo, 18f)
     }
 
     /** 맨 아래 줄: 왼쪽 시즌 전적, 오른쪽 랭킹 기준 시각과 새로고침 버튼 */
@@ -676,17 +872,14 @@ class WidgetPainter(context: Context) {
         // 왼쪽: 랭킹 점수 · 순위
         val left = 16f * u
         val limit = right - rightWidth - 12f * u - left
-        val hasRank = m.rank.isNotEmpty()
-        val scoreY = if (hasRank) cy - 9f * u else cy
-        set(numFace, 44f, white)
-        val scoreWidth = write(canvas, m.score.ifEmpty { "-" }, left, scoreY, limit - 16f * u)
-        if (m.score.isNotEmpty()) {
-            set(bold, 13f, white)
-            write(canvas, "점", left + scoreWidth + 3f * u, scoreY + 10f * u)
-        }
-        if (hasRank) {
-            set(medium, 13f, accent)
-            write(canvas, "${m.rank}위", left, cy + 24f * u, limit)
+        if (m.rank.isEmpty()) {
+            val scoreText = m.score.ifEmpty { "-" }
+            var size = 44f
+            while (size > 26f && measure(numFace, size, scoreText) + 20f * u > limit) size -= 1f
+            numberUnit(canvas, scoreText, if (m.score.isEmpty()) "" else "점", left, cy, size, 13f, white)
+        } else {
+            // 랭킹 점수와 순위를 같은 크기로 나란히
+            scoreRankPair(canvas, m.score, m.rank, left, left + limit, cy, 40f, 20f, 13f, white, spread = false, gapDp = 12f)
         }
         managerFoot(canvas, w, h, snap, m, true)
     }
@@ -700,23 +893,14 @@ class WidgetPainter(context: Context) {
         val headH = 64f * u
         band(canvas, RectF(0f, 0f, w, headH), colors)
         set(medium, 11f, ink, Paint.Align.RIGHT)
-        var rightWidth = write(canvas, m.modeLabel, w - 16f * u, 21f * u)
-        if (m.rank.isNotEmpty()) {
-            set(bold, 12f, ink, Paint.Align.RIGHT)
-            val unitWidth = write(canvas, "위", w - 16f * u, 45f * u)
-            set(numFace, 20f, white, Paint.Align.RIGHT)
-            val numberWidth = write(canvas, m.rank, w - 16f * u - unitWidth - 1f * u, 43.5f * u)
-            rightWidth = maxOf(rightWidth, unitWidth + numberWidth + 1f * u)
-        }
-        val title = listOf(m.name, m.tierText).filter { it.isNotEmpty() }.joinToString(" · ")
-        set(bold, 12f, ink)
-        write(canvas, title, 16f * u, 19f * u, w - 32f * u - rightWidth - 10f * u)
-        set(numFace, 30f, white)
-        val scoreWidth = write(canvas, m.score.ifEmpty { "-" }, 16f * u, 43f * u)
-        if (m.score.isNotEmpty()) {
-            set(bold, 12f, ink)
-            write(canvas, "점", 16f * u + scoreWidth + 3f * u, 47f * u)
-        }
+        val rightWidth = write(canvas, m.modeLabel, w - 16f * u, 21f * u)
+        // 순위도 랭킹 점수와 같은 글자 크기
+        if (m.rank.isNotEmpty()) numberUnit(canvas, m.rank, "위", w - 16f * u, 43f * u, 30f, 12f, ink, alignRight = true)
+        var nameX = 16f * u
+        val crestWidth = picture(canvas, m.crest, nameX, 19f * u, 15f)
+        if (crestWidth > 0f) nameX += crestWidth + 4f * u
+        nameTier(canvas, m.name, shortTier(m.tierText), nameX, 19f * u, w - 16f * u - nameX - rightWidth - 10f * u, 12f, ink, m.tierLogo)
+        numberUnit(canvas, m.score.ifEmpty { "-" }, if (m.score.isEmpty()) "" else "점", 16f * u, 43f * u, 30f, 12f, ink)
         // 몸통: 시즌 전적 칸 · 승률 상위 % 막대 · 정보 줄 — 남는 세로 공간을 덩어리 사이에 고르게 나눈다
         val rows = listOf("구단 가치" to m.price, "팀 컬러" to m.teamColor, "포메이션" to m.formation, "최고 등급" to m.bestTier)
             .filter { it.second.isNotEmpty() }
