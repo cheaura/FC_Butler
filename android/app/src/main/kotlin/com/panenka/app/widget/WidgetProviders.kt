@@ -12,6 +12,9 @@ import android.os.Bundle
 import android.widget.RemoteViews
 import com.panenka.app.MainActivity
 import com.panenka.app.R
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.concurrent.thread
 
 // 홈 화면 위젯 세 가지 (작은 · 가로 · 큰) — 2026-12-23
@@ -26,7 +29,7 @@ abstract class PanenkaWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         // 주기 갱신(30분) · 위젯을 처음 놓았을 때: 저장해 둔 값으로 먼저 그리고 새 값을 받아 온다
         WidgetUpdater.renderAll(context)
-        refreshInBackground(context)
+        refreshInBackground(context, byUser = false, position = -1)
     }
 
     override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) {
@@ -53,11 +56,13 @@ abstract class PanenkaWidgetProvider : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
-            WidgetUpdater.ACTION_REFRESH -> refreshInBackground(context)
+            // 위젯의 새로고침 자리를 눌렀을 때만 안내 띠를 보인다(앱이 시킨 갱신 · 주기 갱신에는 보이지 않는다)
+            WidgetUpdater.ACTION_REFRESH ->
+                refreshInBackground(context, intent.getBooleanExtra(WidgetUpdater.EXTRA_USER, false), -1)
             WidgetUpdater.ACTION_ITEM -> {
                 // 넘겨 보는 위젯의 한 장을 눌렀을 때: 새로고침 자리면 새로고침, 아니면 앱 열기
                 if (intent.getBooleanExtra(WidgetUpdater.EXTRA_REFRESH, false)) {
-                    refreshInBackground(context)
+                    refreshInBackground(context, true, intent.getIntExtra(WidgetUpdater.EXTRA_POSITION, -1))
                 } else {
                     try {
                         context.startActivity(WidgetUpdater.openAppIntent(context))
@@ -70,21 +75,48 @@ abstract class PanenkaWidgetProvider : AppWidgetProvider() {
         }
     }
 
-    private fun refreshInBackground(context: Context) {
+    /**
+     * 새 값을 받아 다시 그린다.
+     * byUser: 위젯의 새로고침 자리를 눌러서 온 것 — 눌렀다는 반응이 보이도록 안내 띠를 띄운다
+     *   ("받는 중…" → "21:40:07 확인" 또는 "받지 못했습니다"). 전에는 값이 그대로이거나 받지 못하면 화면이 전혀 안 바뀌어
+     *   눌러도 안 되는 것처럼 보였다(2026-12-24 실측).
+     * position: 넘겨 보는 위젯에서 누른 장의 번호(모르면 -1) — 묶음이 새로 만들어져도 보던 장으로 되돌린다.
+     */
+    private fun refreshInBackground(context: Context, byUser: Boolean, position: Int) {
         val app = context.applicationContext
         val pending = goAsync()
+        val startedAt = System.currentTimeMillis()
         thread {
+            var received = false
             try {
                 WidgetStore.setRefreshing(app, true)
                 WidgetUpdater.renderAll(app)
-                WidgetStore.fetch(app)
+                if (byUser) WidgetUpdater.showNote(app, "받는 중…")
+                received = WidgetStore.fetch(app)
             } catch (e: Exception) {
                 // 받아 오지 못해도 예전 값을 그대로 보여 준다
             } finally {
                 WidgetStore.setRefreshing(app, false)
+                var rebuilt = false
                 try {
-                    WidgetUpdater.renderAll(app)
+                    rebuilt = WidgetUpdater.renderAll(app)
                 } catch (e: Exception) {
+                }
+                if (byUser) {
+                    try {
+                        val note = if (received) SimpleDateFormat("HH:mm:ss", Locale.KOREA).format(Date()) + " 확인" else "받지 못했습니다"
+                        WidgetUpdater.showNote(app, note)
+                        // 묶음이 새로 만들어졌으면 장이 다 채워진 뒤에 보던 장으로 되돌린다
+                        if (rebuilt && position > 0) {
+                            Thread.sleep(1200)
+                            WidgetUpdater.showPage(app, position)
+                        }
+                        // 안내 띠는 잠깐 뒤에 거둔다. 위젯에 주어진 시간(약 10초) 안에서만 기다린다
+                        val left = 8500L - (System.currentTimeMillis() - startedAt)
+                        if (left > 300L) Thread.sleep(minOf(2500L, left))
+                        WidgetUpdater.showNote(app, null)
+                    } catch (e: Exception) {
+                    }
                 }
                 pending.finish()
             }
@@ -96,6 +128,8 @@ object WidgetUpdater {
     const val ACTION_REFRESH = "com.panenka.app.widget.REFRESH"
     const val ACTION_ITEM = "com.panenka.app.widget.ITEM"
     const val EXTRA_REFRESH = "refresh"
+    const val EXTRA_USER = "by_user"          // 위젯의 새로고침 자리를 눌러서 온 갱신
+    const val EXTRA_POSITION = "position"     // 넘겨 보는 위젯에서 누른 장의 번호
     const val EXTRA_KIND = "kind"
     private const val EXTRA_SIGNATURE = "signature"
     private const val STACK_PREFS = "panenka_widget_stack"   // 위젯마다 묶음에 올린 내용의 표시
@@ -150,7 +184,60 @@ object WidgetUpdater {
         }
     }
 
-    fun renderAll(context: Context) {
+    /** 놓인 위젯마다 지금 올라가 있는 틀: 그림 한 장 / 묶음 / 묶음(두 번째 틀) */
+    private fun currentLayout(context: Context, id: Int): Int {
+        val store = context.getSharedPreferences(STACK_PREFS, Context.MODE_PRIVATE)
+        return when {
+            !store.contains("sig_$id") -> R.layout.widget_single
+            store.getBoolean("second_$id", false) -> R.layout.widget_stack_b
+            else -> R.layout.widget_stack
+        }
+    }
+
+    private fun eachWidget(context: Context, action: (AppWidgetManager, Int) -> Unit) {
+        val manager = AppWidgetManager.getInstance(context)
+        for ((provider, _) in providers) {
+            for (id in manager.getAppWidgetIds(ComponentName(context, provider))) {
+                try {
+                    action(manager, id)
+                } catch (e: Exception) {
+                }
+            }
+        }
+    }
+
+    /**
+     * 안내 띠를 보이거나(text) 거둔다(null). 위젯을 다시 올리지 않고 그 글자만 바꾼다 —
+     * 묶음을 건드리지 않으므로 보던 장이 그대로 남는다.
+     */
+    fun showNote(context: Context, text: String?) {
+        eachWidget(context) { manager, id ->
+            val views = RemoteViews(context.packageName, currentLayout(context, id))
+            if (text == null) {
+                views.setViewVisibility(R.id.widget_note, android.view.View.GONE)
+            } else {
+                views.setTextViewText(R.id.widget_note, text)
+                views.setViewVisibility(R.id.widget_note, android.view.View.VISIBLE)
+            }
+            manager.partiallyUpdateAppWidget(id, views)
+        }
+    }
+
+    /** 넘겨 보는 위젯을 position번째 장으로 넘긴다(묶음으로 올라가 있는 위젯만) */
+    fun showPage(context: Context, position: Int) {
+        eachWidget(context) { manager, id ->
+            val layout = currentLayout(context, id)
+            if (layout != R.layout.widget_single) {
+                val views = RemoteViews(context.packageName, layout)
+                views.setDisplayedChild(R.id.widget_stack, position)
+                manager.partiallyUpdateAppWidget(id, views)
+            }
+        }
+    }
+
+    /** 놓인 위젯을 전부 다시 그린다. 돌려주는 값: 넘겨 보는 묶음을 새로 만든 위젯이 있었는지 */
+    fun renderAll(context: Context): Boolean {
+        var rebuilt = false
         val manager = AppWidgetManager.getInstance(context)
         val snap = WidgetStore.load(context)
         val painter = WidgetPainter(context)
@@ -169,7 +256,8 @@ object WidgetUpdater {
                         if (store.getString("sig_$id", null) != signature) {
                             val second = !store.getBoolean("second_$id", false)
                             manager.updateAppWidget(id, stackViews(context, provider, id, kind, signature, second))
-                            store.edit().putString("sig_$id", signature).putBoolean("second_$id", second).apply()
+                            store.edit().putString("sig_$id", signature).putBoolean("second_$id", second).commit()
+                            rebuilt = true
                         }
                     } else {
                         forgetStack(context, id)
@@ -184,7 +272,7 @@ object WidgetUpdater {
                         views.setOnClickPendingIntent(
                             R.id.widget_refresh,
                             PendingIntent.getBroadcast(
-                                context, 1, Intent(context, provider).setAction(ACTION_REFRESH),
+                                context, 1, Intent(context, provider).setAction(ACTION_REFRESH).putExtra(EXTRA_USER, true),
                                 PendingIntent.FLAG_UPDATE_CURRENT or immutable(),
                             ),
                         )
@@ -195,6 +283,7 @@ object WidgetUpdater {
                 }
             }
         }
+        return rebuilt
     }
 
     /** 묶음에 올린 내용의 표시: 이 값이 같으면 다시 올리지 않는다. 기기를 다시 켰거나 앱을 새로 깔면 값이 달라져 다시 올린다. */

@@ -188,7 +188,10 @@ struct Foot: View {
                     .foregroundStyle(Palette.mute).lineLimit(1).minimumScaleFactor(0.75)
             }
             Spacer(minLength: 4)
-            if !snap.fetchedAt.isEmpty {
+            // 새로고침을 누른 직후에는 받은 시각 대신 결과 안내("21:40:07 확인" / "받지 못했습니다")를 잠깐 보인다
+            if !snap.note.isEmpty {
+                Text(snap.note).font(bodyFont(11, .bold)).foregroundStyle(.white).lineLimit(1).fixedSize()
+            } else if !snap.fetchedAt.isEmpty {
                 Text("\(snap.fetchedAt) 기준").font(bodyFont(11)).foregroundStyle(Palette.mute).lineLimit(1).fixedSize()
             }
             NextPill()
@@ -286,6 +289,18 @@ struct SwitchInfo {
     var count = 0
 }
 
+/// 새로고침을 누른 직후의 결과 안내 글자 (감독명 랭킹 위젯의 아래 줄이 쓴다. 평소에는 빈 글자)
+private struct RefreshNoteKey: EnvironmentKey {
+    static let defaultValue = ""
+}
+
+extension EnvironmentValues {
+    var refreshNote: String {
+        get { self[RefreshNoteKey.self] }
+        set { self[RefreshNoteKey.self] = newValue }
+    }
+}
+
 private struct SwitchInfoKey: EnvironmentKey {
     static let defaultValue = SwitchInfo()
 }
@@ -362,7 +377,7 @@ struct SmallView: View {
             HStack(alignment: .lastTextBaseline, spacing: 3) {
                 Text(account.score.isEmpty ? "-" : account.score)
                     .font(numFont(46)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.6)
-                if !account.score.isEmpty { Text("점").font(bodyFont(13, .bold)) }
+                if !account.score.isEmpty { Text("점").font(bodyFont(13, .bold)).fixedSize() }
             }
             Text([account.tierText, account.rank].filter { !$0.isEmpty }.joined(separator: " · "))
                 .font(bodyFont(12, .medium)).lineLimit(1).minimumScaleFactor(0.8)
@@ -370,7 +385,8 @@ struct SmallView: View {
             HStack(spacing: 3) {
                 recordText(account, size: 12).lineLimit(1).minimumScaleFactor(0.7)
                 Spacer(minLength: 2)
-                Text(snap.fetchedAt).font(bodyFont(10)).lineLimit(1).fixedSize()
+                Text(snap.noteShort.isEmpty ? snap.fetchedAt : snap.noteShort)
+                    .font(bodyFont(10, snap.noteShort.isEmpty ? .regular : .bold)).lineLimit(1).fixedSize()
                 RefreshButton(size: 22, color: colors.ink)
             }
             .padding(.trailing, -10)
@@ -428,7 +444,8 @@ struct LargeView: View {
                         .font(bodyFont(12, .bold)).lineLimit(1)
                     HStack(alignment: .lastTextBaseline, spacing: 3) {
                         Text(account.score.isEmpty ? "-" : account.score).font(numFont(30)).foregroundStyle(.white)
-                        if !account.score.isEmpty { Text("점").font(bodyFont(12, .bold)) }
+                            .lineLimit(1).fixedSize()
+                        if !account.score.isEmpty { Text("점").font(bodyFont(12, .bold)).fixedSize() }
                     }
                 }
                 Spacer(minLength: 4)
@@ -538,8 +555,9 @@ struct LockScoreView: View {
 
     private func side(_ name: String, _ score: Int) -> some View {
         VStack(spacing: 0) {
-            Text(name).font(bodyFont(11, .bold)).lineLimit(1)
-            Text("\(score)").font(numFont(30)).lineLimit(1)
+            // 감독명은 길면 조금 줄여 더 많이 보이게 하고(그래도 넘치면 말줄임), 점수는 줄이지도 자르지도 않는다
+            Text(name).font(bodyFont(11, .bold)).lineLimit(1).minimumScaleFactor(0.75)
+            Text("\(score)").font(numFont(30)).lineLimit(1).fixedSize()
         }
         .frame(maxWidth: .infinity)
     }
@@ -591,10 +609,14 @@ struct LockRankView: View {
         if let account = account {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .lastTextBaseline, spacing: 2) {
+                    // 점수와 "점"은 줄이지도 자르지도 않는다(2026-12-24: 순위가 없는 등급에서 옆의 긴 등급 이름에 밀려
+                    // 점수가 "22…"로 잘렸다). 자리가 모자라면 옆의 순위·등급 이름이 작아지고, 그래도 모자라면 그쪽이 잘린다.
                     Text(account.score.isEmpty ? "-" : account.score).font(numFont(30)).lineLimit(1)
-                    if !account.score.isEmpty { Text("점").font(bodyFont(11, .bold)) }
+                        .fixedSize().layoutPriority(2)
+                    if !account.score.isEmpty { Text("점").font(bodyFont(11, .bold)).fixedSize().layoutPriority(2) }
                     Spacer(minLength: 4)
-                    Text(account.rank.isEmpty ? account.tierText : account.rank).font(bodyFont(11, .medium)).lineLimit(1).minimumScaleFactor(0.7)
+                    Text(account.rank.isEmpty ? account.tierText : account.rank).font(bodyFont(11, .medium)).lineLimit(1)
+                        .minimumScaleFactor(0.5).truncationMode(.tail)
                 }
                 (recordText(account, size: 11, number: .primary)
                     + Text(account.total > 0 ? " · \(account.winRate)%" : "").font(bodyFont(11, .medium)))
@@ -691,6 +713,7 @@ struct ManagerFoot: View {
     let manager: WidgetManager
     var showRecord = true
     var showTime = true
+    @Environment(\.refreshNote) private var note
 
     var body: some View {
         HStack(spacing: 4) {
@@ -698,7 +721,10 @@ struct ManagerFoot: View {
                 seasonText(manager, size: 11).foregroundStyle(Palette.mute).lineLimit(1).minimumScaleFactor(0.75)
             }
             Spacer(minLength: 4)
-            if showTime && !manager.asOf.isEmpty {
+            // 새로고침을 누른 직후에는 랭킹 기준 시각 대신 결과 안내를 잠깐 보인다
+            if !note.isEmpty {
+                Text(note).font(bodyFont(11, .bold)).foregroundStyle(.white).lineLimit(1).fixedSize()
+            } else if showTime && !manager.asOf.isEmpty {
                 Text("\(manager.asOf) 랭킹 기준").font(bodyFont(11)).foregroundStyle(Palette.mute).lineLimit(1).fixedSize()
             }
             NextPill()

@@ -126,6 +126,9 @@ struct WidgetSnapshot {
     var fetchedAt: String       // "21:40" (받은 적이 없으면 빈 글자)
     var needLogin: Bool
     var managers: [WidgetManager] = []   // 값이 있으면 매크로 계정이 아니다 — 감독명 랭킹을 그린다 (지정한 순서)
+    /// 새로고침을 누른 직후 잠깐 보이는 안내: "21:40:07 확인" 또는 "받지 못했습니다" (평소에는 빈 글자 — 받은 시각을 그린다)
+    var note: String = ""
+    var noteShort: String = ""           // 작은 위젯용 짧은 글자: "21:40:07" 또는 "받지 못함"
 
     /// 위젯 편집에서 고른 감독(키)을 찾는다. 고르지 않았거나 그 감독이 없으면 맨 앞 감독. 매크로 계정이면 nil.
     func manager(picked key: String?) -> WidgetManager? {
@@ -173,6 +176,10 @@ enum WidgetStore {
     private static let jsonKey = "status_json"
     private static let timeKey = "fetched_at"
     private static let stampKey = "fetched_stamp"
+    private static let triedKey = "tried_stamp"           // 마지막으로 서버에 물어본 때(받지 못했어도 적는다)
+    private static let noteKey = "refresh_note"           // 새로고침을 누른 결과 안내 글자
+    private static let noteShortKey = "refresh_note_short"
+    private static let noteUntilKey = "refresh_note_until"   // 그 안내를 보여 줄 마지막 시각
     private static let needLoginKey = "need_login"
     private static let accountTypeKey = "account_type"   // 앱이 넣어 주는 계정 종류 (macro / public)
     private static let usernameKey = "username"         // 앱이 넣어 주는 아이디
@@ -268,6 +275,32 @@ enum WidgetStore {
     /// 다음 조회에서는 저장해 둔 값을 쓰지 않고 새로 받는다 (새로고침 버튼)
     static func invalidate() {
         defaults?.set(0, forKey: stampKey)
+        defaults?.set(0, forKey: triedKey)
+    }
+
+    /// 새로고침 버튼을 눌렀을 때: 그 자리에서 서버에 묻고, 결과 안내("21:40:07 확인" / "받지 못했습니다")를 잠깐 보이게 적어 둔다.
+    /// 전에는 값이 그대로이거나 받지 못하면 화면이 전혀 안 바뀌어 눌러도 안 되는 것처럼 보였다(2026-12-24 실측).
+    static func refreshByUser() async {
+        guard let defaults = defaults else { return }
+        invalidate()
+        let before = Date().timeIntervalSince1970
+        _ = await refresh()
+        let received = defaults.double(forKey: stampKey) >= before
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ko_KR")
+        formatter.dateFormat = "HH:mm:ss"
+        let clock = formatter.string(from: Date())
+        defaults.set(received ? clock + " 확인" : "받지 못했습니다", forKey: noteKey)
+        defaults.set(received ? clock : "받지 못함", forKey: noteShortKey)
+        defaults.set(Date().timeIntervalSince1970 + 6, forKey: noteUntilKey)
+    }
+
+    /// 지금 보여 줄 새로고침 안내 (없으면 nil). until: 안내를 거둘 시각
+    static func activeNote() -> (text: String, short: String, until: Date)? {
+        guard let defaults = defaults else { return nil }
+        let until = defaults.double(forKey: noteUntilKey)
+        guard until > Date().timeIntervalSince1970, let text = defaults.string(forKey: noteKey), !text.isEmpty else { return nil }
+        return (text, defaults.string(forKey: noteShortKey) ?? text, Date(timeIntervalSince1970: until))
     }
 
     /// 서버에서 지금 값을 받아 저장한 뒤 화면 값으로 돌려준다. 받지 못하면 저장해 둔 값을 돌려준다.
@@ -281,6 +314,9 @@ enum WidgetStore {
             return load()
         }
         if Date().timeIntervalSince1970 - defaults.double(forKey: stampKey) < 5 { return load() }
+        // 방금(5초 안에) 물어봤는데 받지 못했으면 다시 묻지 않는다 — 전에는 받지 못한 순간 놓인 위젯 수만큼 한꺼번에 물었다(실측 8건)
+        if Date().timeIntervalSince1970 - defaults.double(forKey: triedKey) < 5 { return load() }
+        defaults.set(Date().timeIntervalSince1970, forKey: triedKey)
         var base = baseUrl
         #if DEBUG
         if let other = defaults.string(forKey: debugUrlKey), !other.isEmpty { base = other }
@@ -307,6 +343,8 @@ enum WidgetStore {
         } catch {
             // 연결 실패 — 예전 값과 예전 시각을 그대로 둔다
         }
+        // 오래 기다리다 받지 못한 경우에도 곧바로 다시 묻지 않도록, 끝난 때를 다시 적는다
+        defaults.set(Date().timeIntervalSince1970, forKey: triedKey)
         return load()
     }
 
@@ -476,6 +514,8 @@ enum WidgetStore {
         var tierText = text(a["tier"])
         if tierText == "-" { tierText = "" }
         let online = text(a["status"]) == "online"
+        // 배치 경기 진행 중에는 등급·랭킹 점수·순위가 아직 없다 → 등급 자리에 '배치 경기'라고 쓴다(매크로 미니모드와 같은 표기)
+        if online, let live = a["live_view"] as? [String: Any], (live["placement"] as? Bool) == true { tierText = "배치 경기" }
         let mode = text(a["mode"])
         let view = online ? a["live_view"] as? [String: Any] : nil
         let ingameTime = text(a["ingame_time"])

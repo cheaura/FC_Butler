@@ -11,4 +11,21 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:loopViews="true" />
+
+    <!-- 새로고침을 눌렀을 때 잠깐 보이는 안내(받는 중 · 확인한 시각 · 받지 못함). 평소에는 숨겨 둔다 -->
+    <TextView
+        android:id="@+id/widget_note"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="7dp"
+        android:background="@drawable/widget_note_bg"
+        android:maxLines="1"
+        android:paddingStart="10dp"
+        android:paddingTop="3dp"
+        android:paddingEnd="10dp"
+        android:paddingBottom="3dp"
+        android:textColor="#FFFFFFFF"
+        android:textSize="11sp"
+        android:visibility="gone" />
 </FrameLayout>

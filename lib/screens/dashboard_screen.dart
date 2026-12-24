@@ -61,6 +61,7 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
   bool _statusLoading = false;    // 받아 오는 중(겹쳐서 보내지 않음)
   bool _appInForeground = true;
   DateTime? _statusErrorShownAt;  // 실패 안내를 마지막으로 띄운 때(짧은 주기에서 반복 노출 방지)
+  int _authExpiredCount = 0;      // 상태 조회가 '로그인 만료(401)'로 잇달아 실패한 횟수
   List<Map<String, dynamic>> _accounts = [];
   bool _isLoading = true;
   bool _isInputting = false;  // 사용자 입력 중 플래그
@@ -528,6 +529,26 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
     }
     // 응답 대기 중 화면이 사라진 경우(로그아웃 직후 등) setState 금지 — iOS 오류 보고 'Null check operator' (09-05)
     if (!mounted) return;
+    // 로그인 만료(다른 기기에서 로그인했거나 기한이 지남): 전에는 옛 화면을 '온라인'인 채 그대로 두고 1분마다
+    // "상태 로드 실패"만 띄웠다. 두 번 잇달아 만료로 나오면 이 기기의 로그인 정보를 지우고 첫 화면으로 보낸다.
+    if (result['auth_expired'] == true) {
+      _authExpiredCount++;
+      if (_authExpiredCount >= 2) {
+        _timer?.cancel();
+        await widget.apiService.clearAutoLogin();
+        if (!mounted) return;
+        final messenger = ScaffoldMessenger.of(context);
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (context) => const PublicHomeScreen()),
+          (route) => false,
+        );
+        messenger.showSnackBar(
+          const SnackBar(content: Text('로그인이 만료되었습니다. 다시 로그인해 주세요.')),
+        );
+      }
+      return;
+    }
+    _authExpiredCount = 0;
     if (result['success']) {
       setState(() {
         _accounts = List<Map<String, dynamic>>.from(result['accounts'] ?? []);
@@ -767,7 +788,9 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
     final isPrimary = account['is_primary'] ?? false;
     final status = account['status'] ?? 'offline';
     final mode = account['mode'] ?? '';
-    final tier = account['tier'] ?? '-';
+    // 배치 경기 진행 중에는 등급·랭킹 점수·순위가 아직 없다 → 등급 자리에 '배치 경기'라고 쓴다(매크로 미니모드와 같은 표기)
+    final placement = account['live_view'] is Map && (account['live_view'] as Map)['placement'] == true;
+    final tier = placement ? '배치 경기' : (account['tier'] ?? '-');
     final score = account['score']?.toString() ?? '-';
     final rank = account['rank']?.toString() ?? '-';
     final recordRaw = account['record'] ?? '0-0-0';

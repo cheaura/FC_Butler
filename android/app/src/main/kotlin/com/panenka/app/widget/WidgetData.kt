@@ -409,8 +409,10 @@ object WidgetStore {
 
     private fun parseAccount(a: JSONObject): WidgetAccount {
         val name = a.optString("username", "")
-        val tierText = a.optString("tier", "-").let { if (it == "-" || it == "null") "" else it }
         val online = a.optString("status") == "online"
+        // 배치 경기 진행 중에는 등급·랭킹 점수·순위가 아직 없다 → 등급 자리에 '배치 경기'라고 쓴다(매크로 미니모드와 같은 표기)
+        val placement = online && a.optJSONObject("live_view")?.optBoolean("placement", false) == true
+        val tierText = if (placement) "배치 경기" else a.optString("tier", "-").let { if (it == "-" || it == "null") "" else it }
         val mode = a.optString("mode", "")
         val view = if (online) a.optJSONObject("live_view") else null
         val ingameTime = if (a.isNull("ingame_time")) "" else a.optString("ingame_time", "")

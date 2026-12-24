@@ -49,7 +49,11 @@ class WidgetStackFactory(private val context: Context, private val widgetId: Int
         views.setImageViewUri(R.id.item_image, WidgetImages.save(context, "stack_${widgetId}_$position", bitmap))
         bitmap.recycle()
         views.setOnClickFillInIntent(R.id.item_root, Intent().putExtra(WidgetUpdater.EXTRA_REFRESH, false))
-        views.setOnClickFillInIntent(R.id.item_refresh, Intent().putExtra(WidgetUpdater.EXTRA_REFRESH, true))
+        // 누른 장의 번호도 함께 넘긴다 — 새 값으로 묶음이 다시 만들어져도 보던 장으로 되돌리는 데 쓴다
+        views.setOnClickFillInIntent(
+            R.id.item_refresh,
+            Intent().putExtra(WidgetUpdater.EXTRA_REFRESH, true).putExtra(WidgetUpdater.EXTRA_POSITION, position),
+        )
         return views
     }
 

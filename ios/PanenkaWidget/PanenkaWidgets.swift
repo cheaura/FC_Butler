@@ -87,7 +87,8 @@ struct RefreshIntent: AppIntent {
     static var isDiscoverable: Bool = false
 
     func perform() async throws -> some IntentResult {
-        WidgetStore.invalidate()
+        // 그 자리에서 서버에 묻고 결과 안내를 적어 둔 뒤 다시 그리게 한다(다시 그릴 때는 방금 받은 값을 그대로 쓴다)
+        await WidgetStore.refreshByUser()
         WidgetCenter.shared.reloadAllTimelines()
         return .result()
     }
@@ -169,10 +170,21 @@ struct PanenkaProvider: AppIntentTimelineProvider {
         // 넘김 버튼을 막 눌렀을 때는 서버에 다시 묻지 않고 저장해 둔 값으로 바로 그린다
         let snap = WidgetStore.switchedJustNow ? WidgetStore.load() : await WidgetStore.refresh()
         let slot = slot(configuration, context)
-        let entry = PanenkaEntry(date: Date(), snap: snap, accountName: configuration.accountName,
-                                 slot: slot, shift: slot.isEmpty ? 0 : WidgetStore.shift(slot: slot))
+        let shift = slot.isEmpty ? 0 : WidgetStore.shift(slot: slot)
+        let entry = PanenkaEntry(date: Date(), snap: snap, accountName: configuration.accountName, slot: slot, shift: shift)
+        var entries = [entry]
+        // 새로고침을 막 눌렀으면: 지금은 결과 안내를 보이고, 몇 초 뒤에는 평소 모습(받은 시각)으로 돌아간다
+        if let note = WidgetStore.activeNote() {
+            var noted = snap
+            noted.note = note.text
+            noted.noteShort = note.short
+            entries = [
+                PanenkaEntry(date: Date(), snap: noted, accountName: configuration.accountName, slot: slot, shift: shift),
+                PanenkaEntry(date: note.until, snap: snap, accountName: configuration.accountName, slot: slot, shift: shift),
+            ]
+        }
         // 다음 자동 갱신 희망 시각 — 실제 시각은 iOS가 정한다(자주 보는 위젯일수록 자주)
-        return Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(15 * 60)))
+        return Timeline(entries: entries, policy: .after(Date().addingTimeInterval(15 * 60)))
     }
 }
 
@@ -208,6 +220,7 @@ struct HomeEntryView: View {
             }
         }
         .environment(\.switchInfo, entry.switchInfo)
+        .environment(\.refreshNote, entry.snap.note)
         .containerBackground(for: .widget) {
             if let manager = manager {
                 if manager.state == .ranked && family == .systemSmall {

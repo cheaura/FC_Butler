@@ -258,7 +258,12 @@ class ApiService {
         return json.decode(response.body);
       } else {
         print('[API] 상태 조회 실패: ${response.statusCode} - ${response.body}');
-        return {'success': false, 'message': '상태 조회 실패 (${response.statusCode})'};
+        // 401 = 로그인 만료(다른 기기에서 로그인했거나 기한이 지남) — 화면 쪽에서 로그인 화면으로 보낸다
+        return {
+          'success': false,
+          'message': '상태 조회 실패 (${response.statusCode})',
+          if (response.statusCode == 401) 'auth_expired': true,
+        };
       }
     } catch (e) {
       print('[API] 네트워크 오류: $e');
