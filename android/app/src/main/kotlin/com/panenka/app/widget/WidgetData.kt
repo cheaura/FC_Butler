@@ -4,10 +4,12 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Log
+import android.util.LruCache
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
 import java.text.NumberFormat
@@ -37,6 +39,8 @@ data class WidgetMatch(
     val oppScore: Int,
     val myGoalMinutes: List<Float>,
     val oppGoalMinutes: List<Float>,
+    val myCrest: String = "",     // 없으면 이 계정에 보관해 둔 그림을 쓴다.
+    val oppCrest: String = "",    // 이번 상대의 팀컬러 그림. 지난 경기나 다른 계정에서 가져오지 않는다.
 )
 
 /** 직전 경기 한 줄 (예: 3 : 1 승) */
@@ -122,7 +126,8 @@ data class WidgetSnapshot(
 
     /** 이 화면 값이 쓰는 그림 주소들 (등급 로고 · 팀컬러 그림) */
     val pictureAddresses: List<String>
-        get() = (accounts.flatMap { listOf(it.tierLogo, it.crest) } + managers.flatMap { listOf(it.tierLogo, it.crest) }).filter { it.isNotEmpty() }.distinct()
+        get() = (accounts.flatMap { listOf(it.tierLogo, it.crest, it.match?.oppCrest.orEmpty()) } +
+            managers.flatMap { listOf(it.tierLogo, it.crest) }).filter { it.isNotEmpty() }.distinct()
 }
 
 /**
@@ -130,7 +135,11 @@ data class WidgetSnapshot(
  * 값을 받을 때 미리 내려받아 파일로 두고, 그릴 때는 파일만 읽는다.
  */
 object WidgetPictures {
-    private val memory = HashMap<String, Bitmap>()
+    // 매 경기 상대가 바뀌어도 자주 쓰는 그림만 메모리에 남긴다.
+    private val memory = object : LruCache<String, Bitmap>(4 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+    private val pending = HashMap<String, Thread>()
 
     private fun file(context: Context, address: String): File? {
         if (address.isEmpty()) return null
@@ -140,17 +149,23 @@ object WidgetPictures {
         return File(dir, address.map { if (it.isLetterOrDigit()) it else '_' }.joinToString("").takeLast(120))
     }
 
-    /** "//…" · "http://…" 꼴 주소를 https 주소로 맞춘다 */
-    fun secure(address: String): String = when {
-        address.startsWith("//") -> "https:$address"
-        address.startsWith("http://") -> "https://" + address.removePrefix("http://")
-        else -> address
+    /** 넥슨의 그림 주소만 https로 통일한다. 오류 문구·빈 값은 이름만 표시한다. */
+    fun secure(value: String?): String {
+        val address = value?.trim().orEmpty()
+        if (address.isEmpty() || address.length > 2048) return ""
+        val uri = runCatching { URI(if (address.startsWith("//")) "https:$address" else address) }.getOrNull() ?: return ""
+        if (!uri.scheme.equals("https", true) && !uri.scheme.equals("http", true)) return ""
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return ""
+        if (uri.userInfo != null || (uri.port != -1 && uri.port != 443) || uri.path.isNullOrBlank() || uri.path == "/") return ""
+        if (host != "nexon.com" && !host.endsWith(".nexon.com") &&
+            !host.endsWith(".nexon.co.kr") && !host.endsWith(".nexoncdn.co.kr")) return ""
+        return "https://$host${uri.rawPath}" + (uri.rawQuery?.let { "?$it" } ?: "")
     }
 
     /** 보관해 둔 그림. 아직 내려받지 못했으면 null — 그 자리는 그림 없이 그린다. */
     fun bitmap(context: Context, address: String): Bitmap? {
         if (address.isEmpty()) return null
-        synchronized(memory) { memory[address] }?.let { return it }
+        memory.get(address)?.let { return it }
         val target = file(context, address) ?: return null
         if (!target.exists()) return null
         val decoded = try {
@@ -158,41 +173,66 @@ object WidgetPictures {
         } catch (e: Exception) {
             null
         } ?: return null
-        synchronized(memory) { memory[address] = decoded }
+        memory.put(address, decoded)
         return decoded
     }
 
-    /**
-     * 아직 없는 그림만 내려받아 둔다 (네트워크를 쓰므로 화면 스레드에서 부르지 말 것).
-     * waitMs 안에 끝나지 않은 그림은 기다리지 않는다 — 다 받아지면 다음에 그릴 때 나온다.
-     */
+    /** 자동 갱신과 수동 새로고침이 겹쳐도 같은 그림은 한 번만 받는다. */
     fun fetch(context: Context, addresses: List<String>, waitMs: Long) {
-        val missing = addresses.distinct().filter { file(context, it)?.exists() == false }
-        if (missing.isEmpty() || waitMs < 300L) return
+        if (waitMs < 300L) return
         val deadline = System.currentTimeMillis() + waitMs
-        val workers = missing.map { address ->
-            thread {
-                var connection: HttpURLConnection? = null
-                try {
-                    if (!address.startsWith("https://") && !address.startsWith("http://10.0.2.2")) return@thread
-                    connection = URL(address).openConnection() as HttpURLConnection
-                    connection.connectTimeout = 3000
-                    connection.readTimeout = 3000
-                    if (connection.responseCode != 200) return@thread
-                    val bytes = connection.inputStream.use { it.readBytes() }
-                    if (bytes.size > 400_000 || BitmapFactory.decodeByteArray(bytes, 0, bytes.size) == null) return@thread
-                    val target = file(context, address) ?: return@thread
-                    val temp = File(target.path + ".part")
-                    temp.writeBytes(bytes)
-                    temp.renameTo(target)
-                } catch (e: Exception) {
-                    Log.w("PanenkaWidget", "그림을 받지 못했습니다: $e")
-                } finally {
-                    connection?.disconnect()
+        val workers = addresses.distinct().filter { bitmap(context, it) == null }.map { address ->
+            synchronized(pending) {
+                pending.getOrPut(address) {
+                    thread {
+                        try {
+                            if (download(context, address) && System.currentTimeMillis() >= deadline) {
+                                // 첫 그림에 늦은 경우에도 현재 계정과 경기 값으로 다시 그린다.
+                                WidgetUpdater.renderAll(context)
+                            }
+                        } catch (e: Exception) {
+                            Log.w("PanenkaWidget", "그림을 받지 못했습니다: $e")
+                        } finally {
+                            synchronized(pending) { pending.remove(address) }
+                        }
+                    }
                 }
             }
         }
         workers.forEach { it.join((deadline - System.currentTimeMillis()).coerceAtLeast(1L)) }
+    }
+
+    private fun download(context: Context, address: String): Boolean {
+        if (!address.startsWith("https://") && !address.startsWith("http://10.0.2.2")) return false
+        val target = file(context, address) ?: return false
+        val connection = URL(address).openConnection() as HttpURLConnection
+        try {
+            connection.connectTimeout = 3000
+            connection.readTimeout = 3000
+            if (connection.responseCode != 200 || connection.contentLength > 400_000) return false
+            // 길이를 알 수 없는 응답도 상한까지만 읽고, 지나치게 큰 그림은 펼치지 않는다.
+            val bytes = ByteArray(400_001)
+            var length = 0
+            connection.inputStream.use { stream ->
+                while (length < bytes.size) {
+                    val n = stream.read(bytes, length, bytes.size - length)
+                    if (n <= 0) break
+                    length += n
+                }
+            }
+            if (length !in 1..400_000) return false
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, length, bounds)
+            if (bounds.outWidth !in 1..1024 || bounds.outHeight !in 1..1024) return false
+            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, length) ?: return false
+            val temp = File(target.path + ".part")
+            temp.outputStream().use { it.write(bytes, 0, length) }
+            if (!temp.renameTo(target)) return false
+            memory.put(address, bitmap)
+            return true
+        } finally {
+            connection.disconnect()
+        }
     }
 }
 
@@ -326,17 +366,27 @@ object WidgetStore {
     }
 
     /**
-     * 매크로 계정의 팀컬러 그림 주소를 감독명 조회로 알아 둔다 (상태 응답에는 없다 — 매크로 미니모드와 같은 방법).
+     * 내 팀컬러는 경기 중 받은 값을 우선하고, 없는 계정만 감독명으로 조회한다.
      * 조회 한 번마다 서버가 넥슨 랭킹을 읽으므로 6시간에 한 번만 묻고, 받지 못했으면 30분 뒤에 다시 묻는다.
      */
     private fun refreshCrests(context: Context, waitMs: Long) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (prefs.getBoolean(KEY_NEED_LOGIN, false)) return
-        val names = parseAccounts(prefs.getString(KEY_JSON, null)).map { it.name }.filter { it.isNotEmpty() }
+        val accounts = parseAccounts(prefs.getString(KEY_JSON, null)).filter { it.name.isNotEmpty() }
+        val names = accounts.map { it.name }.distinct()
         val saved = savedCrests(context)
         val now = System.currentTimeMillis()
-        val due = names.filter { (saved.optJSONObject(it)?.optLong("until", 0L) ?: 0L) < now }.take(4)
-        if (due.isEmpty() || waitMs < 1500L) return
+        var changed = false
+        for (account in accounts) {
+            val address = account.match?.myCrest.orEmpty()
+            if (address.isEmpty()) continue
+            val old = saved.optJSONObject(account.name)
+            if (old != null && old.optString("url") == address && old.optLong("until", 0L) >= now) continue
+            saved.put(account.name, JSONObject().put("url", address).put("until", now + 6 * 3600_000L))
+            changed = true
+        }
+        val due = names.filter { waitMs >= 1500L && (saved.optJSONObject(it)?.optLong("until", 0L) ?: 0L) < now }.take(4)
+        if (due.isEmpty() && !changed) return
         val token = token(context)
         val bodies = arrayOfNulls<String>(due.size)
         val workers = due.mapIndexed { i, name ->
@@ -492,7 +542,10 @@ object WidgetStore {
         val time = prefs.getString(KEY_TIME, "") ?: ""
         val crests = savedCrests(context)
         val accounts = try {
-            parseAccounts(prefs.getString(KEY_JSON, null)).map { it.copy(crest = crests.optJSONObject(it.name)?.optString("url", "") ?: "") }
+            parseAccounts(prefs.getString(KEY_JSON, null)).map { account ->
+                val liveCrest = account.match?.myCrest.orEmpty()
+                account.copy(crest = liveCrest.ifEmpty { WidgetPictures.secure(crests.optJSONObject(account.name)?.optString("url")) })
+            }
         } catch (e: Exception) {
             emptyList()
         }
@@ -580,7 +633,8 @@ object WidgetStore {
         val mode = a.optString("mode", "")
         val view = if (online) a.optJSONObject("live_view") else null
         val ingameTime = if (a.isNull("ingame_time")) "" else a.optString("ingame_time", "")
-        val clockOk = Regex("^\\d{1,3}:\\d{2}$").matches(ingameTime)
+        val clockPattern = Regex("^\\d{1,3}:[0-5]\\d$")
+        val clockOk = clockPattern.matches(ingameTime)
         val isPenalty = ingameTime == "승부차기중"
 
         val record = a.optString("record", "0-0-0").split("-")
@@ -624,9 +678,11 @@ object WidgetStore {
                 }
             }
             if (view.optBoolean("in_match", false)) {
-                var phase = view.optString("phase", "")
-                var clock = view.optString("clock", "")
-                var minute = view.optDouble("minute", 0.0).toFloat()
+                var phase = (view.opt("phase") as? String).orEmpty()
+                val oppName = (view.opt("opp_name") as? String)?.trim().orEmpty()
+                val viewClock = (view.opt("clock") as? String).orEmpty()
+                var clock = if (clockPattern.matches(viewClock)) viewClock else ""
+                var minute = if (clock.isNotEmpty()) minuteOf(clock) else 0f
                 if (isPenalty || phase == "승부차기") {
                     phase = "승부차기"; clock = ""; minute = 120f
                 } else if (clockOk) {
@@ -634,12 +690,14 @@ object WidgetStore {
                 }
                 match = WidgetMatch(
                     phase, clock, minute,
-                    view.optString("my_name", "").ifEmpty { name },
-                    view.optString("opp_name", ""),
+                    (view.opt("my_name") as? String)?.trim().orEmpty().ifEmpty { name },
+                    oppName,
                     intOf("ingame_my_score", view.optInt("my_score", 0)),
                     intOf("ingame_opp_score", view.optInt("opp_score", 0)),
                     floats(view.optJSONArray("my_goal_minutes")),
                     floats(view.optJSONArray("opp_goal_minutes")),
+                    myCrest = WidgetPictures.secure(view.opt("my_icon") as? String),
+                    oppCrest = WidgetPictures.secure(view.opt("opp_icon") as? String),
                 )
                 running = true
             } else {

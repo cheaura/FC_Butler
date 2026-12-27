@@ -273,13 +273,17 @@ struct ScoreRow: View {
     var scoreSize: CGFloat = 50
     var myCrest: String = ""    // 내 팀컬러 그림 주소 (내 감독명 앞에 그린다)
 
-    private func side(_ name: String, _ score: Int, crest: String = "") -> some View {
+    private func side(_ name: String, _ score: Int, crest: String) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
                 WidgetPicture(address: crest, size: nameSize + 3)
-                // 긴 감독명은 그림이 들어간 만큼 글자를 줄여 다 보이게 한다
-                Text(name).font(bodyFont(nameSize, .bold)).lineLimit(1).minimumScaleFactor(0.7).fixedSize(horizontal: false, vertical: true)
+                // 양쪽 모두 같은 너비에서 이름만 줄인다. 그림이 없으면 남은 자리를 이름에 쓴다.
+                if !name.isEmpty {
+                    Text(name).font(bodyFont(nameSize, .bold)).lineLimit(1).minimumScaleFactor(0.7)
+                        .truncationMode(.tail).fixedSize(horizontal: false, vertical: true)
+                }
             }
+            .frame(maxWidth: .infinity, minHeight: nameSize + 3)
             Text("\(score)").font(numFont(scoreSize)).lineLimit(1)
         }
         .foregroundStyle(.white)
@@ -294,7 +298,7 @@ struct ScoreRow: View {
                 Circle().fill(Color.white.opacity(0.45)).frame(width: 5, height: 5)
             }
             .padding(.top, nameSize + 4)
-            side(match.oppName, match.oppScore)
+            side(match.oppName, match.oppScore, crest: match.oppCrest)
         }
         .padding(.horizontal, 18)
     }
@@ -455,7 +459,7 @@ struct FlowBar: View {
         }
         .frame(height: 30)
         .padding(.horizontal, 20)
-        .accessibilityLabel("경기 흐름 \(Int(match.minute))분, 내 골 \(match.myGoalMinutes.count)개, 상대 골 \(match.oppGoalMinutes.count)개")
+        .accessibilityLabel("경기 흐름 \(match.minuteLabel), 내 골 \(match.myGoalMinutes.count)개, 상대 골 \(match.oppGoalMinutes.count)개")
     }
 }
 
@@ -779,8 +783,14 @@ struct LockScoreView: View {
                         Text("승부").font(bodyFont(10, .medium))
                         Text("차기").font(bodyFont(10, .medium))
                     } else {
-                        if !match.phase.isEmpty { Text(match.phase).font(bodyFont(10, .medium)).lineLimit(1) }
-                        Text("\(Int(match.minute))분").font(bodyFont(10, .medium)).lineLimit(1)
+                        if !match.phase.isEmpty {
+                            Text(match.phase).font(bodyFont(10, .medium)).lineLimit(1)
+                        } else if match.minuteLabel.isEmpty {
+                            Text("경기 중").font(bodyFont(10, .medium)).lineLimit(1)
+                        }
+                        if !match.minuteLabel.isEmpty {
+                            Text(match.minuteLabel).font(bodyFont(10, .medium)).lineLimit(1)
+                        }
                     }
                 }
                 .fixedSize()

@@ -21,6 +21,11 @@ struct WidgetMatch {
     var oppScore: Int
     var myGoalMinutes: [Double]
     var oppGoalMinutes: [Double]
+    var myCrest = ""            // 옛 매크로·위젯 예시에는 경기 중 그림 주소가 없다
+    var oppCrest = ""           // 상대 그림은 이번 경기에서 받은 값만 쓴다
+
+    /// 실제 00:00은 0분으로 표시하고, 시계를 못 읽은 경우에는 분을 생략한다.
+    var minuteLabel: String { clock.isEmpty ? "" : "\(Int(minute))분" }
 }
 
 /// 직전 경기 한 줄 (예: 3 : 1 승)
@@ -63,10 +68,8 @@ struct WidgetAccount {
     /// 띠에 쓰는 상태 글자 (예: 경기 중 · 후반 71분)
     var stripLabel: String {
         guard let match = match else { return shortState }
-        if match.phase == "승부차기" { return "경기 중 · 승부차기" }
-        if !match.phase.isEmpty { return "경기 중 · \(match.phase) \(Int(match.minute))분" }
-        if !match.clock.isEmpty { return "경기 중 · \(Int(match.minute))분" }
-        return "경기 중"
+        let detail = [match.phase, match.minuteLabel].filter { !$0.isEmpty }.joined(separator: " ")
+        return detail.isEmpty ? "경기 중" : "경기 중 · " + detail
     }
 }
 
@@ -137,7 +140,8 @@ struct WidgetSnapshot {
 
     /// 이 화면 값이 쓰는 그림 주소들 (등급 로고 · 팀컬러 그림)
     var pictureAddresses: [String] {
-        (accounts.flatMap { [$0.tierLogo, $0.crest] } + managers.flatMap { [$0.tierLogo, $0.crest] }).filter { !$0.isEmpty }
+        let accountImages = accounts.flatMap { [$0.tierLogo, $0.crest, $0.match?.oppCrest ?? ""] }
+        return (accountImages + managers.flatMap { [$0.tierLogo, $0.crest] }).filter { !$0.isEmpty }
     }
 
     /// 위젯 편집에서 고른 감독(키)을 찾는다. 고르지 않았거나 그 감독이 없으면 맨 앞 감독. 매크로 계정이면 nil.
@@ -198,11 +202,20 @@ enum WidgetImages {
         return dir.appendingPathComponent(String(name.suffix(120)))
     }
 
-    /// "//…" · "http://…" 꼴 주소를 https 주소로 맞춘다
+    /// 매크로와 같은 넥슨 그림 주소만 받는다. 잘못된 값이거나 그림 경로가 없으면 글자만 그린다.
     static func secure(_ address: String) -> String {
-        if address.hasPrefix("//") { return "https:" + address }
-        if address.hasPrefix("http://") { return "https://" + address.dropFirst("http://".count) }
-        return address
+        let value = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, value.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              var parts = URLComponents(string: value.hasPrefix("//") ? "https:" + value : value),
+              let scheme = parts.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let host = parts.host?.lowercased(), parts.user == nil, parts.password == nil,
+              parts.port == nil || parts.port == 443, parts.path.count > 1,
+              host == "nexon.com" || host.hasSuffix(".nexon.com") || host.hasSuffix(".nexon.co.kr")
+                || host.hasSuffix(".nexoncdn.co.kr") else { return "" }
+        parts.scheme = "https"
+        parts.host = host
+        parts.fragment = nil
+        return parts.url?.absoluteString ?? ""
     }
 
     /// 보관해 둔 그림. 아직 내려받지 못했으면 nil — 그 자리는 그림 없이 그린다.
@@ -218,10 +231,8 @@ enum WidgetImages {
 
     /// 아직 없는 그림만 내려받아 둔다. 받지 못한 그림은 다음 조회 때 다시 받는다.
     static func fetch(_ addresses: [String]) async {
-        let missing = Set(addresses).filter { address in
-            guard let path = file(address)?.path else { return false }
-            return !FileManager.default.fileExists(atPath: path)
-        }
+        // 여러 계정에 같은 팀이 있어도 한 번만 받고, 파일이 깨진 경우에는 다음 조회에서 다시 받는다.
+        let missing = Set(addresses).filter { !$0.isEmpty && image($0) == nil }
         if missing.isEmpty { return }
         await withTaskGroup(of: Void.self) { group in
             for address in missing {
@@ -328,13 +339,22 @@ enum WidgetStore {
         return object.mapValues { (text($0["url"]), ($0["until"] as? NSNumber)?.doubleValue ?? 0) }
     }
 
-    /// 매크로 계정의 팀컬러 그림 주소를 감독명 조회로 알아 둔다 (상태 응답에는 없다 — 매크로 미니모드와 같은 방법).
+    /// 내 팀컬러는 경기 중 받은 값을 우선하고, 없는 계정만 감독명 조회로 알아 둔다.
     /// 조회 한 번마다 서버가 넥슨 랭킹을 읽으므로 6시간에 한 번만 묻고, 받지 못했으면 30분 뒤에 다시 묻는다.
-    private static func refreshCrests(_ defaults: UserDefaults, names: [String], base: String, token: String) async {
+    private static func refreshCrests(_ defaults: UserDefaults, accounts: [WidgetAccount], base: String, token: String) async {
+        let names = accounts.map { $0.name }
         var saved = savedCrests(defaults).filter { names.contains($0.key) }
         let now = Date().timeIntervalSince1970
+        var changed = false
+        for account in accounts where !account.name.isEmpty {
+            if let address = account.match?.myCrest, !address.isEmpty,
+               saved[account.name]?.url != address || (saved[account.name]?.until ?? 0) < now {
+                saved[account.name] = (address, now + 6 * 3600)
+                changed = true
+            }
+        }
         let due = Array(names.filter { !$0.isEmpty && (saved[$0]?.until ?? 0) < now }.prefix(4))
-        if due.isEmpty { return }
+        if due.isEmpty && !changed { return }
         await withTaskGroup(of: (String, String?).self) { group in
             for name in due {
                 group.addTask { (name, await fetchOneManager(Target(name: name, mode: "manager"), base: base, token: token)) }
@@ -459,8 +479,8 @@ enum WidgetStore {
         // 오래 기다리다 받지 못한 경우에도 곧바로 다시 묻지 않도록, 끝난 때를 다시 적는다
         defaults.set(Date().timeIntervalSince1970, forKey: triedKey)
         if !defaults.bool(forKey: needLoginKey) {
-            let names = parseAccounts(defaults.string(forKey: jsonKey)).map { $0.name }
-            await refreshCrests(defaults, names: names, base: base, token: token)
+            let accounts = parseAccounts(defaults.string(forKey: jsonKey))
+            await refreshCrests(defaults, accounts: accounts, base: base, token: token)
         }
         let snap = load()
         await WidgetImages.fetch(snap.pictureAddresses)
@@ -605,7 +625,8 @@ enum WidgetStore {
         let parsed = list.map { item -> (Bool, WidgetAccount) in
             var account = parseAccount(item)
             account.tierLogo = tierLogoAddress(account.tierText, managerBand: true)   // 매크로는 감독모드
-            account.crest = crests[account.name]?.url ?? ""
+            let liveCrest = account.match?.myCrest ?? ""
+            account.crest = liveCrest.isEmpty ? WidgetImages.secure(crests[account.name]?.url ?? "") : liveCrest
             return ((item["is_primary"] as? Bool) ?? false, account)
         }
         return parsed.filter { $0.0 }.map { $0.1 } + parsed.filter { !$0.0 }.map { $0.1 }
@@ -631,6 +652,10 @@ enum WidgetStore {
         (value as? [Any])?.compactMap { ($0 as? NSNumber)?.doubleValue } ?? []
     }
 
+    private static func validClock(_ value: String) -> Bool {
+        value.range(of: "^[0-9]{1,3}:[0-5][0-9]$", options: .regularExpression) != nil
+    }
+
     private static func minuteOf(_ clock: String) -> Double {
         let parts = clock.split(separator: ":")
         let minutes = Double(parts.first ?? "0") ?? 0
@@ -648,7 +673,7 @@ enum WidgetStore {
         let mode = text(a["mode"])
         let view = online ? a["live_view"] as? [String: Any] : nil
         let ingameTime = text(a["ingame_time"])
-        let clockOk = ingameTime.range(of: "^\\d{1,3}:\\d{2}$", options: .regularExpression) != nil
+        let clockOk = validClock(ingameTime)
         let isPenalty = ingameTime == "승부차기중"
 
         let record = text(a["record"]).split(separator: "-").map { Int($0) ?? 0 }
@@ -685,20 +710,21 @@ enum WidgetStore {
             }
             if (view["in_match"] as? Bool) == true {
                 var phase = text(view["phase"])
-                var clock = text(view["clock"])
-                var minute = (view["minute"] as? NSNumber)?.doubleValue ?? 0
-                if isPenalty || phase == "승부차기" {
-                    phase = "승부차기"; clock = ""; minute = 120
-                } else if clockOk {
-                    clock = ingameTime; minute = minuteOf(ingameTime)
-                }
-                let myName = text(view["my_name"])
+                let penalty = isPenalty || phase == "승부차기"
+                if penalty { phase = "승부차기" }
+                let rawClock = clockOk ? ingameTime : text(view["clock"])
+                let clock = !penalty && validClock(rawClock) ? rawClock : ""
+                let minute = penalty ? 120.0 : minuteOf(clock)
+                let myName = text(view["my_name"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let oppName = text(view["opp_name"]).trimmingCharacters(in: .whitespacesAndNewlines)
                 match = WidgetMatch(
                     phase: phase, clock: clock, minute: minute,
-                    myName: myName.isEmpty ? name : myName, oppName: text(view["opp_name"]),
+                    myName: myName.isEmpty ? name : myName, oppName: oppName,
                     myScore: intOf("ingame_my_score", (view["my_score"] as? NSNumber)?.intValue ?? 0),
                     oppScore: intOf("ingame_opp_score", (view["opp_score"] as? NSNumber)?.intValue ?? 0),
-                    myGoalMinutes: doubles(view["my_goal_minutes"]), oppGoalMinutes: doubles(view["opp_goal_minutes"]))
+                    myGoalMinutes: doubles(view["my_goal_minutes"]), oppGoalMinutes: doubles(view["opp_goal_minutes"]),
+                    myCrest: WidgetImages.secure(text(view["my_icon"])),
+                    oppCrest: WidgetImages.secure(text(view["opp_icon"])))
                 running = true
             } else {
                 title = text(view["title"])

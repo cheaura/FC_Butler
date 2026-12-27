@@ -306,8 +306,7 @@ class WidgetPainter(context: Context) {
         return cursor
     }
 
-    /** 감독명 아래 큰 점수 두 개와 가운데 점 두 개 */
-    /** myCrest: 내 팀컬러 그림 주소 — 그림이 있으면 내 감독명 앞에 그린다 */
+    /** 양 팀의 그림과 감독명을 각 점수 위에 가운데 맞춰 그린다. */
     private fun scoreRow(
         canvas: Canvas, left: Float, right: Float, cy: Float, match: WidgetMatch, nameSize: Float, scoreSize: Float, myCrest: String = "",
     ) {
@@ -317,23 +316,25 @@ class WidgetPainter(context: Context) {
         val nameY = cy - scoreSize * u * 0.5f
         val scoreY = cy + nameSize * u * 0.62f
         val room = width * 0.44f
-        if (hasPicture(myCrest)) {
-            // 긴 감독명은 그림이 들어간 만큼 글자를 줄여 다 보이게 한다
+        fun side(name: String, crest: String, center: Float) {
             val crestSize = nameSize + 3f
-            val crestWidth = crestSize * u + 4f * u
+            if (name.isEmpty()) {
+                picture(canvas, crest, center - crestSize * u / 2f, nameY, crestSize)
+                return
+            }
+            val crestWidth = if (hasPicture(crest)) (crestSize + 4f) * u else 0f
+            val maxWidth = (room - crestWidth).coerceAtLeast(1f)
             var size = nameSize
-            while (size > nameSize * 0.7f && measure(bold, size, match.myName) + crestWidth > room) size -= 0.5f
-            val nameWidth = minOf(measure(bold, size, match.myName), room - crestWidth)
-            val startX = cxL - (crestWidth + nameWidth) / 2f
-            picture(canvas, myCrest, startX, nameY, crestSize)
+            while (size > nameSize * 0.7f && measure(bold, size, name) > maxWidth) size -= 0.5f
             set(bold, size, white)
-            write(canvas, match.myName, startX + crestWidth, nameY, room - crestWidth)
-            set(bold, nameSize, white, Paint.Align.CENTER)
-        } else {
-            set(bold, nameSize, white, Paint.Align.CENTER)
-            write(canvas, match.myName, cxL, nameY, room)
+            // 말줄임을 한 뒤의 실제 폭을 써야 긴 이름도 점수 중앙에 놓인다.
+            val shown = TextUtils.ellipsize(name, text, maxWidth, TextUtils.TruncateAt.END).toString()
+            val startX = center - (crestWidth + text.measureText(shown)) / 2f
+            if (crestWidth > 0f) picture(canvas, crest, startX, nameY, crestSize)
+            write(canvas, shown, startX + crestWidth, nameY)
         }
-        write(canvas, match.oppName, cxR, nameY, room)
+        side(match.myName, myCrest, cxL)
+        side(match.oppName, match.oppCrest, cxR)
         set(numFace, scoreSize, white, Paint.Align.CENTER)
         write(canvas, match.myScore.toString(), cxL, scoreY)
         write(canvas, match.oppScore.toString(), cxR, scoreY)
@@ -423,9 +424,9 @@ class WidgetPainter(context: Context) {
         val match = account.match ?: return account.shortState
         return when {
             match.phase == "승부차기" -> "경기 중 · 승부차기"
+            match.clock.isEmpty() -> if (match.phase.isEmpty()) "경기 중" else "경기 중 · ${match.phase}"
             match.phase.isNotEmpty() -> "경기 중 · ${match.phase} ${match.minute.toInt()}분"
-            match.clock.isNotEmpty() -> "경기 중 · ${match.minute.toInt()}분"
-            else -> "경기 중"
+            else -> "경기 중 · ${match.minute.toInt()}분"
         }
     }
 

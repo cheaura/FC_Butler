@@ -236,6 +236,7 @@ object WidgetUpdater {
     }
 
     /** 놓인 위젯을 전부 다시 그린다. 돌려주는 값: 넘겨 보는 묶음을 새로 만든 위젯이 있었는지 */
+    @Synchronized
     fun renderAll(context: Context): Boolean {
         var rebuilt = false
         val manager = AppWidgetManager.getInstance(context)
@@ -298,8 +299,10 @@ object WidgetUpdater {
         } catch (e: Exception) {
             0L
         }
+        // 주소는 같아도 뒤늦게 그림을 받으면 이름만 있던 묶음을 한 번 다시 그린다.
+        val ready = snap.pictureAddresses.joinToString("") { if (WidgetPictures.bitmap(context, it) != null) "1" else "0" }
         // 새로고침 중 표시는 묶음에 그리지 않는다 (그 표시만 바뀌어도 묶음을 갈아 끼우면 보던 장이 맨 앞으로 돌아간다)
-        return "$boot|$installed|$widthPx|$heightPx|${snap.copy(refreshing = false).hashCode()}"
+        return "$boot|$installed|$widthPx|$heightPx|${snap.copy(refreshing = false).hashCode()}|$ready"
     }
 
     /** 묶음으로 올린 기록을 지운다 (그림 한 장으로 바뀌었거나 위젯을 뗐을 때) */
