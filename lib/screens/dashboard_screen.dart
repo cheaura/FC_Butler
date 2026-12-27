@@ -791,8 +791,8 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
     // 배치 경기 진행 중에는 등급·랭킹 점수·순위가 아직 없다 → 등급 자리에 '배치 경기'라고 쓴다(매크로 미니모드와 같은 표기)
     final placement = account['live_view'] is Map && (account['live_view'] as Map)['placement'] == true;
     final tier = placement ? '배치 경기' : (account['tier'] ?? '-');
-    final score = account['score']?.toString() ?? '-';
-    final rank = account['rank']?.toString() ?? '-';
+    final score = placement ? '-' : account['score']?.toString() ?? '-';
+    final rank = placement ? '-' : account['rank']?.toString() ?? '-';
     final recordRaw = account['record'] ?? '0-0-0';
     final fcTotal = account['fc_total']?.toString() ?? '0';
     final highestScore = account['highest_score']?.toString() ?? '0';
@@ -811,14 +811,14 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
     final view = account['live_view'] is Map ? Map<String, dynamic>.from(account['live_view'] as Map) : null;
     // 챔피언스 아래 등급은 순위가 없어 랭킹 점수만 보인다(매크로 미니모드와 같은 규칙)
     final rankText = statusRankText(rank);
-    final showRank = statusShowRank('$tier', rank, view);
+    final showRank = !placement && statusShowRank('$tier', rank, view);
 
     // 챔피언스 아래 등급: 매크로가 올려 둔 대기실 캡처 그림(10경기 전적 칸·승급 점수 막대). 표식(record_key)이 바뀌면 새로 받는다.
     final recordUrls = <String>[];
     final recordSizes = <Size>[];
     final recordKey = '${view?['record_key'] ?? ''}';
     final rawSizes = view?['record_sizes'];
-    if (isOnline && !showRank && RegExp(r'^[0-9a-f]{8,32}$').hasMatch(recordKey) && rawSizes is List) {
+    if (isOnline && !placement && !showRank && RegExp(r'^[0-9a-f]{8,32}$').hasMatch(recordKey) && rawSizes is List) {
       for (var i = 0; i < rawSizes.length && i < 2; i++) {
         final item = rawSizes[i];
         if (item is! List || item.length < 2 || item[0] is! num || item[1] is! num) continue;
@@ -927,6 +927,8 @@ class _DashboardScreenState extends State<DashboardScreen> with SingleTickerProv
               score: statusNum(score),
               rank: rankText,
               showRank: showRank,
+              scoreDelta: isOnline ? statusRankDelta(view, 'score', score) : null,
+              rankDelta: isOnline && showRank ? statusRankDelta(view, 'rank', rank) : null,
               highestScore: statusNum(highestScore),
               highestScoreTime: '$highestScoreTime',
               protection: '${account['protection_status'] ?? ''}',

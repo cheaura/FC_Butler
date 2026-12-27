@@ -286,6 +286,77 @@ class WidgetPainter(context: Context) {
         }
     }
 
+    /** 직전 한 경기 증감을 숫자 아래(작은·가로 위젯) 또는 옆(큰 위젯)에 붙인다. */
+    private fun changedRankings(
+        canvas: Canvas, account: WidgetAccount, left: Float, right: Float, cy: Float, ink: Int,
+        maxSize: Float, unitSize: Float, belowY: Float? = null,
+    ) {
+        // 화살표는 글꼴에 없는 경우가 있어 직접 그린다. 실제 변동 없는 0에는 화살표가 없다.
+        class Cell(val value: String, val unit: String, val delta: Int?) {
+            val change = delta?.let { String.format(java.util.Locale.KOREA, "%,d", kotlin.math.abs(it.toLong())) }.orEmpty()
+            var valueWidth = 0f
+            var changeWidth = 0f
+            var width = 0f
+        }
+        val score = Cell(account.score.ifEmpty { "-" }, if (account.score.isEmpty()) "" else "점", account.changes.score)
+        val cells = mutableListOf(score)
+        if (account.rank.isNotEmpty()) cells.add(Cell(account.rank.removeSuffix("위"), "위", account.changes.rank))
+        val room = right - left
+        val gap = if (cells.size > 1) 7f * u else 0f
+        var scale = 1f
+        var badgeScale: Float
+        val badge = if (belowY == null) 14f else 13f
+        // 숫자와 단위, 증감까지 함께 실측해 점수·순위를 항상 같은 배율로 맞춘다.
+        while (true) {
+            // 별도 줄에서 여유가 있는 증감은 긴 순위 때문에 일찍 작아지지 않게 한다.
+            badgeScale = if (belowY == null) scale else minOf(1f, scale * 1.6f)
+            var used = gap
+            for (cell in cells) {
+                cell.valueWidth = measure(numFace, maxSize * scale, cell.value)
+                if (cell.unit.isNotEmpty()) cell.valueWidth += 2f * u + measure(bold, unitSize * scale, cell.unit)
+                if (cell.delta != null) {
+                    val padding = if (cell.delta == 0) 6f else 14f
+                    cell.changeWidth = measure(numFace, badge * badgeScale, cell.change) + padding * u * badgeScale
+                }
+                cell.width = when {
+                    belowY != null -> maxOf(cell.valueWidth, cell.changeWidth)
+                    cell.delta != null -> cell.valueWidth + 4f * u + cell.changeWidth
+                    else -> cell.valueWidth
+                }
+                used += cell.width
+            }
+            if (used <= room || scale < 0.1f) break
+            scale *= minOf(0.97f, room / used)
+        }
+        for (cell in cells) {
+            val x = if (cell === score) left else right - cell.width
+            val numberX = if (belowY == null) x else x + (cell.width - cell.valueWidth) / 2f
+            numberUnit(canvas, cell.value, cell.unit, numberX, cy, maxSize * scale, unitSize * scale, ink)
+            val delta = cell.delta ?: continue
+            val center = belowY ?: cy
+            val tagX = if (belowY == null) x + cell.width - cell.changeWidth else x + (cell.width - cell.changeWidth) / 2f
+            val color = if (delta > 0) c("#74FFB2") else if (delta < 0) c("#FFABA7") else c("#D1D1DB")
+            val step = badgeScale * u
+            val halfHeight = badge * 0.57f * step
+            fill.color = alpha(Color.BLACK, 0.32f)
+            canvas.drawRoundRect(RectF(tagX, center - halfHeight, tagX + cell.changeWidth, center + halfHeight), 4f * step, 4f * step, fill)
+            var cursor = tagX + 3f * step
+            if (delta != 0) {
+                val dy = (if (delta > 0) 2.5f else -2.5f) * step
+                fill.color = color
+                canvas.drawPath(Path().apply {
+                    moveTo(cursor, center + dy)
+                    lineTo(cursor + 3f * step, center - dy)
+                    lineTo(cursor + 6f * step, center + dy)
+                    close()
+                }, fill)
+                cursor += 8f * step
+            }
+            set(numFace, badge * badgeScale, color)
+            write(canvas, cell.change, cursor, center)
+        }
+    }
+
     private fun timeLabel(snap: WidgetSnapshot, withSuffix: Boolean): String = when {
         snap.refreshing -> "받는 중"
         snap.fetchedAt.isEmpty() -> ""
@@ -442,25 +513,28 @@ class WidgetPainter(context: Context) {
         band(canvas, RectF(0f, 0f, w, h), colors)
         val pad = 14f * u
         // 위: 계정 이름 · 상태
-        val topY = 22f * u
+        val changing = account.changes.visible
+        val topY = (if (changing) 17f else 22f) * u
         set(medium, 11f, ink, Paint.Align.RIGHT)
         val stateWidth = write(canvas, account.shortState, w - pad, topY)
         lamp(canvas, w - pad - stateWidth - 9f * u, topY, account, colors)
         set(bold, 12f, ink)
         write(canvas, account.name, pad, topY, w - pad * 2 - stateWidth - 22f * u)
         // 아래: 전적 → 그 아랫줄에 승률 → 갱신 시각 · 새로고침 (전적·승률은 제 줄을 따로 써서 길어도 빠지지 않는다)
-        val bottomY = h - 21f * u
+        val bottomY = h - (if (changing) 15f else 21f) * u
         val showRate = account.total > 0
-        val recordY = bottomY - (if (showRate) 41f else 25f) * u
+        val recordY = bottomY - ((if (showRate) 41f else 25f) - (if (changing) 7f else 0f)) * u
         // 가운데: 등급(점수 위) → 랭킹 점수와 순위(같은 크기, 한 줄). 순위가 없는 등급은 점수만 크게.
         val rank = account.rank.removeSuffix("위")
-        val scoreY = smallScoreY(topY, recordY, rank.isEmpty())
+        val scoreY = if (changing) (topY + recordY) / 2f + 4f * u else smallScoreY(topY, recordY, rank.isEmpty())
         val soloSize = if (showRate) 40f else 46f
         smallTierRow(
             canvas, shortTier(account.tierText), account.tierLogo, account.crest, pad, w - pad,
-            scoreY - (if (rank.isEmpty()) soloSize * 0.5f + 8f else 26f) * u, ink,
+            scoreY - (if (changing) 27f else if (rank.isEmpty()) soloSize * 0.5f + 8f else 26f) * u, ink,
         )
-        if (rank.isEmpty()) {
+        if (changing) {
+            changedRankings(canvas, account, pad, w - pad, scoreY, ink, if (rank.isEmpty()) 32f else 29f, 11f, scoreY + 21f * u)
+        } else if (rank.isEmpty()) {
             val scoreText = account.score.ifEmpty { "-" }
             var size = soloSize
             while (size > 28f && measure(numFace, size, scoreText) + 20f * u > w - pad * 2) size -= 1f
@@ -471,7 +545,7 @@ class WidgetPainter(context: Context) {
         var recordSize = 12f
         while (recordSize > 8f && measureRecord(recordSize, account) > w - pad * 2) recordSize -= 0.5f
         record(canvas, pad, recordY, recordSize, account, ink)
-        if (showRate) rateLine(canvas, pad, bottomY - 25f * u, "${account.winRate}%", ink)
+        if (showRate) rateLine(canvas, pad, recordY + 16f * u, "${account.winRate}%", ink)
         val buttonCx = w - 23f * u
         refreshButton(canvas, buttonCx, bottomY, 22f, ink, snap.refreshing)
         set(regular, 10f, ink)
@@ -548,15 +622,41 @@ class WidgetPainter(context: Context) {
         write(canvas, label, labelLeft, cy, (cursor - 10f * u - labelLeft).coerceAtLeast(1f))
     }
 
+    /** 가로 위젯은 왼쪽에 상태와 등급, 오른쪽에 랭킹과 직전 경기 증감을 두 줄로 쓴다. */
+    private fun changedStrip(canvas: Canvas, w: Float, height: Float, account: WidgetAccount, colors: IntArray) {
+        band(canvas, RectF(0f, 0f, w, height), colors)
+        val ink = colors[3]
+        val scoreX = w - (if (account.rank.isEmpty()) 96f else 176f) * u
+        val left = 24f * u
+        val end = scoreX - 10f * u
+        val waiting = account.match == null
+        val cy = if (waiting) 16f * u else height / 2f
+        lamp(canvas, 15f * u, cy, account, colors)
+        val label = stripLabel(account).removePrefix("경기 중 · ")
+        val statusW = writeFit(canvas, label, left, cy, 52f * u, bold, 11f, ink)
+        var tierX = left + statusW + 8f * u
+        val logo = picture(canvas, account.tierLogo, tierX, cy, 16f)
+        if (logo > 0f) tierX += logo + 3f * u
+        writeFit(canvas, shortTier(account.tierText), tierX, cy, end - tierX, bold, 12f, ink)
+        if (waiting) {
+            val nameY = height - 16f * u
+            val crest = picture(canvas, account.crest, 12f * u, nameY, 16f)
+            val nameX = if (crest > 0f) 32f * u else 12f * u
+            writeFit(canvas, account.name, nameX, nameY, end - nameX, bold, 12f, ink)
+        }
+        changedRankings(canvas, account, scoreX, w - 14f * u, 16f * u, ink, 21f, 11f, height - 15f * u)
+    }
+
     private fun drawMedium(canvas: Canvas, w: Float, h: Float, snap: WidgetSnapshot, account: WidgetAccount) {
         val colors = tier(account)
         canvas.drawColor(base)
-        val stripH = 36f * u
-        strip(canvas, w, stripH, account, colors)
+        val changing = account.changes.visible
+        val stripH = (if (changing) 54f else 36f) * u
+        if (changing) changedStrip(canvas, w, stripH, account, colors) else strip(canvas, w, stripH, account, colors)
         val footTop = h - 38f * u
         val cy = (stripH + footTop) / 2f
         val match = account.match
-        if (match != null) scoreRow(canvas, 18f * u, w - 18f * u, cy, match, 13f, 50f, account.crest)
+        if (match != null) scoreRow(canvas, 18f * u, w - 18f * u, cy, match, 13f, if (changing) 36f else 50f, account.crest)
         else stateBlock(canvas, 16f * u, w - 16f * u, cy, account, colors[4])
         foot(canvas, w, h, snap, account, true)
     }
@@ -569,13 +669,16 @@ class WidgetPainter(context: Context) {
         val accent = colors[4]
         canvas.drawColor(base)
         // 등급 판: 계정 이름 · 등급 / 랭킹 점수 / 상태 / 순위
-        val headH = 64f * u
+        val changing = account.changes.visible
+        val headH = (if (changing) 70f else 64f) * u
         band(canvas, RectF(0f, 0f, w, headH), colors)
         set(bold, 11f, ink, Paint.Align.RIGHT)
         val labelWidth = write(canvas, stripLabel(account), w - 16f * u, 22f * u, w * 0.5f)
         lamp(canvas, w - 16f * u - labelWidth - 9f * u, 22f * u, account, colors)
         // 순위도 랭킹 점수와 같은 글자 크기
-        if (account.rank.isNotEmpty()) {
+        if (changing) {
+            changedRankings(canvas, account, 16f * u, w - 16f * u, 47f * u, ink, 30f, 12f)
+        } else if (account.rank.isNotEmpty()) {
             numberUnit(canvas, account.rank.removeSuffix("위"), "위", w - 16f * u, 43f * u, 30f, 12f, ink, alignRight = true)
         }
         // 경기 중에는 감독명과 팀컬러 그림이 아래 점수 줄에 나오므로 여기서는 등급만 쓴다(등급이 없으면 감독명을 그대로 둔다)
@@ -589,7 +692,7 @@ class WidgetPainter(context: Context) {
             canvas, if (showName) account.name else "", shortTier(account.tierText), nameX, 19f * u,
             w - 16f * u - nameX - labelWidth - 24f * u, 12f, ink, account.tierLogo,
         )
-        numberUnit(canvas, account.score.ifEmpty { "-" }, if (account.score.isEmpty()) "" else "점", 16f * u, 43f * u, 30f, 12f, ink)
+        if (!changing) numberUnit(canvas, account.score.ifEmpty { "-" }, if (account.score.isEmpty()) "" else "점", 16f * u, 43f * u, 30f, 12f, ink)
         // 몸통: 남는 세로 공간을 네 덩어리에 고르게 나눈다
         val bodyTop = headH
         val bodyBottom = h - 38f * u

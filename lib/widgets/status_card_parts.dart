@@ -32,6 +32,16 @@ String statusNum(dynamic value) {
 
 int statusInt(dynamic value) => int.tryParse('${value ?? 0}') ?? 0;
 
+/// 점수와 순위가 따로 갱신될 수 있어 화면에 표시할 값과 같은 항목만 사용한다.
+int? statusRankDelta(Map<String, dynamic>? view, String field, String value) {
+  if (view == null || view['placement'] == true) return null;
+  if (field == 'rank' && view['show_rank'] != true) return null;
+  final after = view['${field}_after'];
+  final delta = view['${field}_delta'];
+  if (after is! int || after <= 0 || delta is! int) return null;
+  return after == int.tryParse(statusNum(value).replaceAll(',', '')) ? delta : null;
+}
+
 /// 등급 이름 → 등급 색 열쇠 (매크로 mini_tier_key와 같은 순서: 슈퍼챔피언스를 챔피언스보다 먼저 본다)
 String statusTierKey(String tierText) {
   final clean = tierText.replaceAll(' ', '');
@@ -96,6 +106,8 @@ class StatusTierSlab extends StatelessWidget {
   final String score; // 랭킹 점수(쉼표 포함) — 비면 '-'
   final String rank; // 순위(쉼표 포함) — 비면 '-'
   final bool showRank; // 챔피언스 아래 등급은 순위가 없어 false
+  final int? scoreDelta;
+  final int? rankDelta;
   final String highestScore;
   final String highestScoreTime;
   final String protection; // '보호날' 등, 없으면 ''
@@ -112,6 +124,8 @@ class StatusTierSlab extends StatelessWidget {
     required this.score,
     required this.rank,
     required this.showRank,
+    this.scoreDelta,
+    this.rankDelta,
     required this.highestScore,
     required this.highestScoreTime,
     required this.protection,
@@ -146,7 +160,25 @@ class StatusTierSlab extends StatelessWidget {
     final logoUrl = _tierLogoUrls[key];
     final tierText = tier.isEmpty ? '-' : tier;
 
-    Widget stat(String label, String value, String unit) {
+    final hasDelta = scoreDelta != null || (showRank && rankDelta != null);
+
+    Widget change(int delta, String unit) {
+      final color = delta > 0
+          ? const Color(0xFF74FFB2)
+          : delta < 0 ? const Color(0xFFFFABA7) : const Color(0xFFD1D1DB);
+      final arrow = delta > 0 ? '▲' : delta < 0 ? '▼' : '';
+      final text = '${statusNum(delta.abs())}$unit';
+      return Container(
+        margin: const EdgeInsets.only(top: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+        decoration: BoxDecoration(color: Colors.black.withOpacity(0.28), borderRadius: BorderRadius.circular(6)),
+        child: Text('$arrow$text', maxLines: 1,
+            semanticsLabel: delta == 0 ? '직전 경기 변동 없음' : '직전 경기 $text ${delta > 0 ? "상승" : "하락"}',
+            style: TextStyle(color: color, fontSize: 13, height: 1.1, fontWeight: FontWeight.w700)),
+      );
+    }
+
+    Widget stat(String label, String value, String unit, int? delta) {
       final numeric = RegExp(r'^[0-9]').hasMatch(value);
       return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -175,6 +207,7 @@ class StatusTierSlab extends StatelessWidget {
                   ],
                 ],
               ),
+              if (numeric && delta != null) change(delta, unit),
             ],
       );
     }
@@ -245,10 +278,10 @@ class StatusTierSlab extends StatelessWidget {
                   alignment: Alignment.centerLeft,
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.end,
+                    crossAxisAlignment: hasDelta ? CrossAxisAlignment.start : CrossAxisAlignment.end,
                     children: [
-                      stat('랭킹 점수', score, '점'),
-                      if (showRank) ...[const SizedBox(width: 22), stat('순위', rank, '위')],
+                      stat('랭킹 점수', score, '점', scoreDelta),
+                      if (showRank) ...[const SizedBox(width: 22), stat('순위', rank, '위', rankDelta)],
                     ],
                   ),
                 ),
@@ -278,7 +311,8 @@ class StatusTierSlab extends StatelessWidget {
                 // 두 그림의 폭이 달라 등급 이름은 위 그림 옆, 랭킹 점수는 아래 그림 옆에 선다(매크로 미니모드와 같은 배치).
                 LayoutBuilder(builder: (context, box) {
                   // 보호날 표시가 이름 아래 줄로 내려오면 그만큼 높이를 더 쓴다
-                  final areaHeight = protection.isEmpty ? 104.0 : 116.0;
+                  // 두 캡처의 원래 크기를 유지하고 증감 줄만큼 높이를 확보한다.
+                  final areaHeight = (protection.isEmpty ? 104.0 : 116.0) + (hasDelta ? 27.0 : 0.0);
                   final inner = box.maxWidth - 6;
                   final sizes = recordDrawSizes(recordSizes, math.min(190.0, inner * 0.56), 104.0); // 그림 크기는 보호날 표시와 무관하게 같다
                   final used = sizes.fold<double>(0, (sum, s) => sum + s.height) + 6.0 * (sizes.length - 1);
@@ -880,7 +914,7 @@ List<Widget> statusLiveSection(Map<String, dynamic> account, Map<String, dynamic
   List<double> minutes(dynamic raw) =>
       raw is List ? raw.whereType<num>().map((e) => e.toDouble()).toList() : const <double>[];
 
-  final myRankScore = statusNum(account['score']);
+  final myRankScore = view?['placement'] == true ? '' : statusNum(account['score']);
   Widget? panel;
   if (view != null) {
     if (view['in_match'] == true) {

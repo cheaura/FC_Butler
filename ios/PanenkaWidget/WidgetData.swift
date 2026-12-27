@@ -51,6 +51,8 @@ struct WidgetAccount {
     var draws: Int
     var losses: Int
     var recent: [Character]     // 최근 20경기: W D L (오래된 것부터)
+    var scoreDelta: Int? = nil  // 직전 한 경기의 랭킹 점수 변동. 미확인과 0을 구분한다.
+    var rankDelta: Int? = nil   // 순위는 매크로가 이미 상승을 양수로 바꿔 보낸다.
     var tierLogo = ""           // 등급 로고 그림 주소 (없으면 빈 글자 — 글자만 그린다)
     var crest = ""              // 팀컬러 그림 주소 (넥슨 랭킹 1만 위 안일 때만 있다)
 
@@ -648,6 +650,29 @@ enum WidgetStore {
         return formatter.string(from: NSNumber(value: n.rounded())) ?? ""
     }
 
+    // 매크로가 보내는 정수와 단위가 붙은 글자를 함께 읽는다. 소수는 반올림해 다른 경기와 맞추지 않는다.
+    private static func rankValue(_ value: Any?, unit: Character) -> String {
+        if let n = value as? NSNumber, String(cString: n.objCType) == "c" { return "" }
+        var raw = text(value).trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.last == unit { raw.removeLast() }
+        raw = raw.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespaces)
+        guard let n = Int(raw), n > 0 else { return "" }
+        return n.formatted(.number.locale(Locale(identifier: "ko_KR")))
+    }
+
+    // 점수와 순위는 따로 갱신된다. 이번 표시값과 짝이 맞는 쪽만 직전 경기 변동을 쓴다.
+    private static func rankDelta(_ view: [String: Any]?, field: String, value: String) -> Int? {
+        guard let view = view, (view["placement"] as? Bool) != true,
+              field != "rank" || (view["show_rank"] as? Bool) == true,
+              let current = Int(value.replacingOccurrences(of: ",", with: "")), current > 0,
+              let after = view[field + "_after"] as? NSNumber,
+              let delta = view[field + "_delta"] as? NSNumber,
+              // JSON의 true/false도 NSNumber로 변환되므로 숫자로 받지 않는다.
+              String(cString: after.objCType) != "c", String(cString: delta.objCType) != "c",
+              Int(after.stringValue) == current else { return nil }
+        return Int(delta.stringValue)
+    }
+
     private static func doubles(_ value: Any?) -> [Double] {
         (value as? [Any])?.compactMap { ($0 as? NSNumber)?.doubleValue } ?? []
     }
@@ -668,10 +693,11 @@ enum WidgetStore {
         var tierText = text(a["tier"])
         if tierText == "-" { tierText = "" }
         let online = text(a["status"]) == "online"
-        // 배치 경기 진행 중에는 등급·랭킹 점수·순위가 아직 없다 → 등급 자리에 '배치 경기'라고 쓴다(매크로 미니모드와 같은 표기)
-        if online, let live = a["live_view"] as? [String: Any], (live["placement"] as? Bool) == true { tierText = "배치 경기" }
-        let mode = text(a["mode"])
         let view = online ? a["live_view"] as? [String: Any] : nil
+        let placement = (view?["placement"] as? Bool) == true
+        // 배치 경기 진행 중에는 등급·랭킹 점수·순위가 아직 없다 → 등급 자리에 '배치 경기'라고 쓴다(매크로 미니모드와 같은 표기)
+        if placement { tierText = "배치 경기" }
+        let mode = text(a["mode"])
         let ingameTime = text(a["ingame_time"])
         let clockOk = validClock(ingameTime)
         let isPenalty = ingameTime == "승부차기중"
@@ -692,7 +718,8 @@ enum WidgetStore {
             }
         }
 
-        let rankNumber = number(a["rank"])
+        let score = placement ? "" : rankValue(a["score"], unit: "점")
+        let rankNumber = placement || (view?["show_rank"] as? Bool) == false ? "" : rankValue(a["rank"], unit: "위")
         let rank = rankNumber.isEmpty ? "" : rankNumber + "위"
 
         var match: WidgetMatch?
@@ -753,8 +780,10 @@ enum WidgetStore {
         }
 
         return WidgetAccount(
-            name: name, tierKey: tierKey(tierText), tierText: tierText, score: number(a["score"]), rank: rank,
+            name: name, tierKey: tierKey(tierText), tierText: tierText, score: score, rank: rank,
             online: online, running: running, match: match, stateTitle: title, stateSub: sub, lastMatch: lastMatch,
-            wins: wins, draws: draws, losses: losses, recent: Array(recent.suffix(20)))
+            wins: wins, draws: draws, losses: losses, recent: Array(recent.suffix(20)),
+            scoreDelta: rankDelta(view, field: "score", value: score),
+            rankDelta: rankDelta(view, field: "rank", value: rankNumber))
     }
 }

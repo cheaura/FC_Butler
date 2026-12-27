@@ -46,6 +46,14 @@ data class WidgetMatch(
 /** 직전 경기 한 줄 (예: 3 : 1 승) */
 data class WidgetLastMatch(val score: String, val result: String)
 
+/** 직전 경기에서 확인한 증감. 비교할 수 없는 항목은 비워 둔다. */
+data class WidgetChanges(val score: Int? = null, val rank: Int? = null) {
+    val visible: Boolean get() = score != null || rank != null
+
+    // 계정 넘김 위젯은 화면 값의 해시로 중복 갱신을 거른다. 기본 Int? 해시는 null과 0이 같아 구별해 준다.
+    override fun hashCode(): Int = "$score/$rank".hashCode()
+}
+
 /** 계정 하나의 화면 값 */
 data class WidgetAccount(
     val name: String,
@@ -65,6 +73,7 @@ data class WidgetAccount(
     val recent: List<Char>,     // 최근 20경기: 'W' 'D' 'L' (오래된 것부터)
     val tierLogo: String = "",  // 등급 로고 그림 주소 (없으면 빈 글자 — 글자만 그린다)
     val crest: String = "",     // 팀컬러 그림 주소 (넥슨 랭킹 1만 위 안일 때만 있다)
+    val changes: WidgetChanges = WidgetChanges(),
 ) {
     val total: Int get() = wins + draws + losses
     val winRate: Int get() = if (total > 0) Math.round(wins * 100f / total) else 0
@@ -657,7 +666,17 @@ object WidgetStore {
 
         val rankRaw = a.optString("rank", "-")
         val rankNumber = number(rankRaw)
-        val rank = if (rankNumber.isNotEmpty()) "${rankNumber}위" else ""
+        val rank = if (!placement && view?.opt("show_rank") != false && rankNumber.isNotEmpty()) "${rankNumber}위" else ""
+
+        // 현재 계정 값과 같은 경기의 종료 값이 일치하는 축만 쓴다. 누락·문자·소수는 0으로 바꾸지 않는다.
+        fun change(axis: String): Int? {
+            if (view == null || placement || (axis == "rank" && view.opt("show_rank") != true)) return null
+            val current = a.optString(axis, "").trim()
+            if (!Regex("""(?:\d+|\d{1,3}(?:,\d{3})+)""").matches(current)) return null
+            val after = (view.opt("${axis}_after") as? Number)?.toString()?.toIntOrNull() ?: return null
+            if (after <= 0 || current.replace(",", "").toIntOrNull() != after) return null
+            return (view.opt("${axis}_delta") as? Number)?.toString()?.toIntOrNull()
+        }
 
         var match: WidgetMatch? = null
         var title = ""
@@ -727,9 +746,10 @@ object WidgetStore {
         }
 
         return WidgetAccount(
-            name, tierKey(tierText), tierText, number(a.opt("score")), rank, online, running,
+            name, tierKey(tierText), tierText, if (placement) "" else number(a.opt("score")), rank, online, running,
             match, title, sub, lastMatch, wins, draws, losses, recent.takeLast(20),
             tierLogo = tierLogoAddress(tierText, true),   // 매크로는 감독모드
+            changes = WidgetChanges(change("score"), change("rank")),
         )
     }
 }

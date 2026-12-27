@@ -7,7 +7,6 @@
 //   SLAB_RECORD_PNG1 · SLAB_RECORD_PNG2 에 그림 파일 경로를 주면 그 그림을 쓴다.
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -47,6 +46,10 @@ class _Client implements HttpClient {
   @override
   Future<HttpClientRequest> getUrl(Uri url) async {
     _requested.add(url.toString());
+    if (!url.path.endsWith('/record_image')) {
+      final logo = Platform.environment['SLAB_TIER_LOGO'];
+      return _Request(logo == null ? _dotPng : File(logo).readAsBytesSync());
+    }
     return _Request(url.queryParameters['n'] == '2' ? source.second : source.first);
   }
 
@@ -121,14 +124,19 @@ Widget _app(Widget child, {GlobalKey? boundaryKey, String? fontFamily}) => Mater
 StatusTierSlab _slab(
         {String tier = '월드클래스1부감독',
         String score = '2,157',
+        int? scoreDelta,
+        int? rankDelta,
+        String rank = '',
         bool records = true,
         int count = 2,
         String protection = ''}) =>
     StatusTierSlab(
       tier: tier,
       score: score,
-      rank: '',
-      showRank: false,
+      rank: rank,
+      showRank: rank.isNotEmpty,
+      scoreDelta: scoreDelta,
+      rankDelta: rankDelta,
       highestScore: '2,301',
       highestScoreTime: '12-21 21:44',
       protection: protection,
@@ -148,6 +156,18 @@ void main() {
   final png2 = Platform.environment['SLAB_RECORD_PNG2'];
   final first = png1 != null ? File(png1).readAsBytesSync() : _dotPng;
   final second = png2 != null ? File(png2).readAsBytesSync() : _dotPng;
+
+  test('현재 점수와 순위가 해당 판독값과 같은 항목만 직전 경기 변화를 보여 준다', () {
+    const view = {'score_after': 2864, 'rank_after': 1130, 'score_delta': 31, 'rank_delta': 0, 'show_rank': true};
+    expect(statusRankDelta(view, 'score', '2,864점'), 31);
+    expect(statusRankDelta(view, 'rank', '1,130위'), 0);
+    expect(statusRankDelta(view, 'rank', '1,140위'), isNull);
+    expect(statusRankDelta({...view, 'show_rank': false}, 'rank', '1130'), isNull);
+    expect(statusRankDelta({...view, 'placement': true}, 'score', '2864'), isNull);
+    expect(statusRankDelta({...view, 'score_delta': null}, 'score', '2864'), isNull);
+    expect(statusRankDelta(null, 'score', '2864'), isNull);
+    expect(statusRankDelta({'score_delta': 31}, 'score', '2864'), isNull);
+  });
 
   test('그릴 크기: 비율을 지키고 원본보다 키우지 않는다', () {
     const sources = [Size(205, 100), Size(380, 70)];
@@ -169,6 +189,27 @@ void main() {
   });
 
   for (final width in [320.0, 360.0, 412.0]) {
+    testWidgets('폭 $width 직전 경기의 각 증감은 수치 아래에 표시하고 대기실 그림을 가리지 않는다', (tester) async {
+      tester.view.physicalSize = Size(width, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await HttpOverrides.runZoned(() async {
+        await tester.pumpWidget(_app(_slab(tier: '챔피언스감독', records: false, rank: '12,345',
+            scoreDelta: 31, rankDelta: -1500)));
+        expect(tester.getTopLeft(find.text('▲31점')).dy, greaterThan(tester.getBottomLeft(find.text('2,157')).dy));
+        expect(tester.getTopLeft(find.text('▼1,500위')).dy, greaterThan(tester.getBottomLeft(find.text('12,345')).dy));
+        expect(tester.getSize(find.text('2,157')).height, tester.getSize(find.text('12,345')).height);
+        await tester.pumpWidget(_app(_slab(tier: '챔피언스감독', records: false, rank: '1130', rankDelta: 0)));
+        expect(find.text('0위'), findsOneWidget);
+        expect(find.text('0점'), findsNothing);
+        await tester.pumpWidget(_app(_slab(scoreDelta: -18, protection: '보호날')));
+        final delta = tester.getRect(find.text('▼18점'));
+        expect(delta.right, lessThan(tester.getRect(find.byType(Image).last).left));
+        expect(tester.getRect(find.text('보호날')).bottom, lessThan(tester.getRect(find.text('랭킹 점수')).top));
+        expect(tester.takeException(), isNull);
+      }, createHttpClient: (_) => _Client(_Overrides(first, second)));
+    });
+
     testWidgets('등급 판 — 폭 $width 에서 넘침 없음 (그림 2장 · 1장 · 없음 · 다섯 자리 점수)', (tester) async {
       tester.view.physicalSize = Size(width, 900);
       tester.view.devicePixelRatio = 1.0;
@@ -270,11 +311,11 @@ void main() {
               children: [
                 _slab(),
                 const SizedBox(height: 14),
-                _slab(tier: '챌린저1부감독', score: '4,108'),
+                _slab(tier: '챔피언스감독', records: false, score: '2,864', rank: '1,130', scoreDelta: 31, rankDelta: 115),
                 const SizedBox(height: 14),
-                _slab(score: '12,345', protection: '보호날'),
+                _slab(score: '12,345', protection: '보호날', scoreDelta: -18),
                 const SizedBox(height: 14),
-                _slab(records: false, protection: '보호날'),
+                _slab(records: false, protection: '보호날', scoreDelta: 0),
               ],
             ),
             boundaryKey: key,

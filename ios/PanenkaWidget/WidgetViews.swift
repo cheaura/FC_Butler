@@ -219,6 +219,63 @@ struct ScoreRankPair: View {
     }
 }
 
+// 직전 한 경기의 변동이 있을 때만 쓰는 매크로 계정용 표시다.
+private extension WidgetAccount {
+    var hasRankChange: Bool { scoreDelta != nil || rankDelta != nil }
+}
+
+private struct ChangedRankValues: View {
+    let account: WidgetAccount
+    let sizes: [CGFloat]
+    let unitSize: CGFloat
+    let deltaSize: CGFloat
+    var inline = false
+    var lockScreen = false
+    var spread = true
+    var gap: CGFloat = 8
+
+    private func change(_ delta: Int) -> some View {
+        let arrow = delta > 0 ? "▲" : delta < 0 ? "▼" : ""
+        let color = Color(hex: delta > 0 ? 0x74FFB2 : delta < 0 ? 0xFFABA7 : 0xD1D1DB)
+        let amount = delta.magnitude.formatted(.number.locale(Locale(identifier: "ko_KR")))
+        return HStack(spacing: 1) {
+            if !arrow.isEmpty { Text(arrow).font(bodyFont(deltaSize * 0.65, .bold)) }
+            Text(amount).font(numFont(deltaSize))
+        }
+        .foregroundStyle(lockScreen ? Color.primary : color)
+        .padding(.horizontal, lockScreen ? 0 : 3)
+        .background(Capsule().fill(Color.black.opacity(lockScreen ? 0 : 0.22)))
+        .fixedSize()
+    }
+
+    private func value(_ number: String, unit: String, size: CGFloat, delta: Int?) -> some View {
+        let base = NumberUnit(number: number.isEmpty ? "-" : number, unit: number.isEmpty ? "" : unit,
+                              size: size, unitSize: unitSize, numberColor: lockScreen ? .primary : .white)
+        return VStack(spacing: -1) {
+            HStack(spacing: 4) {
+                base
+                if inline, let delta = delta { change(delta) }
+            }
+            if !inline, let delta = delta { change(delta) }
+        }
+    }
+
+    // 두 수치와 증감까지 들어가는 가장 큰 공통 글자 크기를 선택한다.
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            ForEach(sizes, id: \.self) { size in
+                HStack(alignment: .top, spacing: 0) {
+                    value(account.score, unit: "점", size: size, delta: account.scoreDelta)
+                    if !account.rank.isEmpty {
+                        if spread { Spacer(minLength: gap) } else { Spacer().frame(width: gap) }
+                        value(rankNumber(account.rank), unit: "위", size: size, delta: account.rankDelta)
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// 글 한 줄을 큰 크기부터 차례로 대 보고 폭에 들어가는 첫 크기로 그린다(자르지 않는다).
 /// 가장 작은 크기로도 안 들어가면 make의 둘째 값(덧붙이는 승률)을 빼고 다시 대 본다.
 struct FitLine: View {
@@ -242,11 +299,15 @@ struct LockRankFrame: View {
     let score: String
     let rank: String                       // 숫자만, 없으면 빈 글자
     let record: ((CGFloat, Bool) -> Text)? // 없으면 아랫줄을 그리지 않는다
+    var changedAccount: WidgetAccount? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: -1) {
             NameTierLine(name: name, tier: tier, size: 9, tierWeight: .medium)
-            if rank.isEmpty {
+            if let account = changedAccount, account.hasRankChange {
+                ChangedRankValues(account: account, sizes: [21, 20, 19, 18, 17, 16, 14, 12], unitSize: 9,
+                                  deltaSize: 11, lockScreen: true, gap: 5)
+            } else if rank.isEmpty {
                 NumberUnit(number: score.isEmpty ? "-" : score, unit: score.isEmpty ? "" : "점", size: 24, unitSize: 10)
             } else {
                 ScoreRankPair(score: score, rank: rank, sizes: [24, 23, 22, 21, 20, 19, 18, 17, 16], unitSize: 10)
@@ -371,6 +432,45 @@ struct Strip: View {
     let account: WidgetAccount
     let colors: TierColors
 
+    // 경기 중에는 두 팀 그림과 감독명이 본문에 나온다. 대기 중에만 왼쪽에 내 팀과 이름을 넣는다.
+    private var changedStrip: some View {
+        GeometryReader { proxy in
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 4) {
+                        Lamp(account: account, colors: colors)
+                        if let match = account.match {
+                            let detail = [match.phase, match.minuteLabel].filter { !$0.isEmpty }.joined(separator: " ")
+                            Text(detail.isEmpty ? account.shortState : detail).lineLimit(1).minimumScaleFactor(0.75)
+                        } else {
+                            Text(account.shortState).lineLimit(1).fixedSize()
+                        }
+                    }
+                    if account.match == nil {
+                        HStack(spacing: 3) {
+                            WidgetPicture(address: account.crest, size: 15)
+                            Text(account.name).lineLimit(1)
+                        }
+                    }
+                }
+                Spacer(minLength: 0)
+                HStack(spacing: 3) {
+                    WidgetPicture(address: account.tierLogo, size: 18)
+                    Text(shortTier(account.tierText)).lineLimit(1).minimumScaleFactor(0.7)
+                }
+                ChangedRankValues(account: account, sizes: [21, 20, 18, 16, 14, 12], unitSize: 10,
+                                  deltaSize: 12, gap: 6)
+                    .frame(width: proxy.size.width * (account.rank.isEmpty ? 0.24 : 0.44), alignment: .trailing)
+            }
+            .font(bodyFont(11, .bold))
+            .foregroundStyle(colors.ink)
+            .frame(maxHeight: .infinity)
+        }
+        .padding(.horizontal, 11)
+        .frame(height: 44)
+        .background(Band(colors: colors))
+    }
+
     /// 오른쪽 묶음: 팀컬러 그림 · 감독명 · 등급 로고 · 등급 · 점수 · 순위.
     /// 경기 중에는 감독명과 팀컬러 그림이 바로 아래 점수 줄에 나오므로 여기서는 등급 · 점수 · 순위만 쓴다.
     @ViewBuilder private func right(size: CGFloat, tierText: Bool, shrink: Bool) -> some View {
@@ -391,6 +491,10 @@ struct Strip: View {
     }
 
     var body: some View {
+        if account.hasRankChange { changedStrip } else { plainStrip }
+    }
+
+    private var plainStrip: some View {
         HStack(spacing: 6) {
             Lamp(account: account, colors: colors)
             Text(account.stripLabel).lineLimit(1).fixedSize().layoutPriority(1)
@@ -550,19 +654,34 @@ struct SmallView: View {
     let account: WidgetAccount
 
     var body: some View {
+        if account.hasRankChange {
+            GeometryReader { proxy in
+                contents(compact: proxy.size.height < 155)
+            }
+        } else {
+            contents(compact: false)
+        }
+    }
+
+    private func contents(compact: Bool) -> some View {
         let colors = Palette.tier(account.tierKey)
-        VStack(alignment: .leading, spacing: 0) {
+        let changed = account.hasRankChange
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 5) {
                 SwitchName(name: account.name)
                 Spacer(minLength: 4)
                 Lamp(account: account, colors: colors)
                 Text(account.shortState).font(bodyFont(11, .medium)).lineLimit(1).fixedSize()
             }
+            .frame(height: changed ? 18 : nil)
             Spacer(minLength: 0)
             // 등급(점수 위) → 랭킹 점수와 순위(같은 크기, 한 줄)
             SmallTierRow(tier: account.tierText, logo: account.tierLogo, crest: account.crest)
             let rank = rankNumber(account.rank)
-            if rank.isEmpty {
+            if changed {
+                ChangedRankValues(account: account, sizes: compact ? [22, 20, 18, 16, 14] : [28, 26, 24, 22, 20, 18, 16],
+                                  unitSize: compact ? 10 : 11, deltaSize: compact ? 11 : 12, gap: 5)
+            } else if rank.isEmpty {
                 // 순위가 없는 등급: 점수만 크게
                 HStack(alignment: .lastTextBaseline, spacing: 3) {
                     Text(account.score.isEmpty ? "-" : account.score)
@@ -591,10 +710,13 @@ struct SmallView: View {
                 Spacer(minLength: 2)
                 RefreshButton(size: 22, color: colors.ink)
             }
+            .frame(height: changed ? 24 : nil)
             .padding(.trailing, -10)
         }
         .foregroundStyle(colors.ink)
-        .padding(.top, 14).padding(.leading, 14).padding(.trailing, 14).padding(.bottom, 6)
+        .padding(.top, changed ? (compact ? 5 : 7) : 14)
+        .padding(.horizontal, changed ? 11 : 14)
+        .padding(.bottom, 6)
     }
 }
 
@@ -608,7 +730,7 @@ struct MediumView: View {
             Strip(account: account, colors: colors)
             Group {
                 if let match = account.match {
-                    ScoreRow(match: match, myCrest: account.crest)
+                    ScoreRow(match: match, scoreSize: account.hasRankChange ? 42 : 50, myCrest: account.crest)
                 } else {
                     StateBlock(account: account, accent: colors.accent)
                 }
@@ -623,6 +745,27 @@ struct LargeView: View {
     let snap: WidgetSnapshot
     let account: WidgetAccount
 
+    // 큰 위젯에서는 등급·상태를 첫 줄에 두고 그 아래의 수치 바로 옆에 변동을 붙인다.
+    private func changedHeader(_ colors: TierColors) -> some View {
+        let showName = account.match == nil || account.tierText.isEmpty
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 4) {
+                if showName { WidgetPicture(address: account.crest, size: 15) }
+                NameTierLine(name: showName ? account.name : "", tier: shortTier(account.tierText), size: 12, logo: account.tierLogo)
+                Spacer(minLength: 4)
+                Lamp(account: account, colors: colors)
+                Text(account.stripLabel).font(bodyFont(11, .bold)).lineLimit(1).fixedSize()
+            }
+            .frame(height: 15)
+            ChangedRankValues(account: account, sizes: [30, 28, 26, 24, 22, 20, 18, 16], unitSize: 12,
+                              deltaSize: 14, inline: true)
+        }
+        .foregroundStyle(colors.ink)
+        .padding(.horizontal, 16)
+        .frame(height: 64)
+        .background(Band(colors: colors))
+    }
+
     private func tile(_ value: String, _ label: String, _ color: Color) -> some View {
         VStack(spacing: 0) {
             Text(value).font(numFont(26)).foregroundStyle(color).lineLimit(1).minimumScaleFactor(0.6)
@@ -633,13 +776,8 @@ struct LargeView: View {
         .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.06)))
     }
 
-    var body: some View {
-        let colors = Palette.tier(account.tierKey)
-        let wins = account.recent.filter { $0 == "W" }.count
-        let draws = account.recent.filter { $0 == "D" }.count
-        let losses = account.recent.filter { $0 == "L" }.count
-        VStack(spacing: 0) {
-            // 등급 판: 계정 이름 · 등급 / 랭킹 점수 / 상태 / 순위
+    private func plainHeader(_ colors: TierColors) -> some View {
+        Group {
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 0) {
                     // 경기 중에는 감독명과 팀컬러 그림이 아래 점수 줄에 나오므로 여기서는 등급만 쓴다(등급이 없으면 감독명을 그대로 둔다)
@@ -673,7 +811,16 @@ struct LargeView: View {
             .padding(.horizontal, 16)
             .frame(height: 64)
             .background(Band(colors: colors))
+        }
+    }
 
+    var body: some View {
+        let colors = Palette.tier(account.tierKey)
+        let wins = account.recent.filter { $0 == "W" }.count
+        let draws = account.recent.filter { $0 == "D" }.count
+        let losses = account.recent.filter { $0 == "L" }.count
+        VStack(spacing: 0) {
+            if account.hasRankChange { changedHeader(colors) } else { plainHeader(colors) }
             Spacer(minLength: 0)
             if let match = account.match {
                 ScoreRow(match: match, scoreSize: 42, myCrest: account.crest)
@@ -831,7 +978,7 @@ struct LockRankView: View {
     var body: some View {
         if let account = account {
             LockRankFrame(name: account.name, tier: shortTier(account.tierText), score: account.score, rank: rankNumber(account.rank),
-                          record: { size, rate in recordLabel(account, size: size, rate: rate) })
+                          record: { size, rate in recordLabel(account, size: size, rate: rate) }, changedAccount: account)
         } else {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Panenka").font(bodyFont(11, .bold))
